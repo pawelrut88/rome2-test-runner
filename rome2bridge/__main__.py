@@ -49,6 +49,9 @@ def main(argv=None):
     s.add_argument("--difficulty", type=int, choices=range(-3, 2), metavar="{1,0,-1,-2,-3}",
                    help="campaign difficulty of a new campaign: 1 easy, 0 normal, -1 hard, -2 very hard, -3 legendary "
                         "(in preferences.script.txt; yours back on quit). The game reports it as \"difficulty\" in wait/status")
+    s.add_argument("--keep-reshade", action="store_true",
+                   help="leave ReShade on (by default a ReShade dll next to the exe, e.g. dxgi.dll, is renamed off "
+                        "for the run; quit puts it back)")
     s.add_argument("--keep-display", action="store_true",
                    help="launch with your own display settings (default: windowed 1920x1080, yours back on quit)")
     w = sub.add_parser("wait", help="wait until the bridge ticks"); w.add_argument("--timeout", type=float, default=300)
@@ -135,8 +138,9 @@ def main(argv=None):
     if cmd == "start":
         line = b.start(campaign=args.campaign, save=args.save, check_steam=not args.no_steam_check, menu=args.menu,
                        windowed=not args.keep_display, difficulty=args.difficulty,
-                       mod_list=open(args.mod_list, encoding="utf-8-sig").read().splitlines() if args.mod_list else None)
-        r = {"launched": line, "display": b.display, "autosave": b.save_note,
+                       mod_list=open(args.mod_list, encoding="utf-8-sig").read().splitlines() if args.mod_list else None,
+                       keep_reshade=args.keep_reshade)
+        r = {"launched": line, "display": b.display, "autosave": b.save_note, "reshade": b.reshade_note,
              "auto_click": "cleared; for unattended end turns set them now: autoclick test"}
         if b.difficulty_note:
             r["difficulty_set"] = b.difficulty_note

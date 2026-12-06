@@ -115,6 +115,7 @@ class Bridge:
         self.pack_problems = []  # bridge_pack_problems() at the last start
         self.story = None  # story screen closed by the last skip_intro
         self.difficulty_note = ""  # what start's difficulty= did
+        self.reshade_note = ""  # what start did with ReShade
         self.mod_list_used, self.mod_list_problems = None, []  # start's mod_list= / mod_problems()
         # command ids must differ across processes too (two CLI calls in the same second got the same id and the
         # second read the first one's answer, seen 2026-11-08): pid + counter
@@ -244,6 +245,8 @@ class Bridge:
         left = [n for n, p in (("mod list", self.us_backup), ("preferences", self.prefs_backup),
                                ("auto_save.save", self.autosave_backup))
                 if os.path.exists(p)]
+        if self.reshade_left():
+            left.append("ReShade off (%s)" % ", ".join(n + self.RESHADE_OFF for n in self.reshade_left()))
         if left and not running:
             # the game is gone but quit never ran (closed by hand, crashed, or the driving process was stopped)
             r["not_put_back"] = "%s still from start: run quit to put yours back" % " and ".join(left)
@@ -458,7 +461,7 @@ class Bridge:
         return "registry set"
 
     def start(self, campaign=None, save=None, check_steam=True, menu=False, windowed=True, backup_save=True,
-              difficulty=None, mod_list=None):
+              difficulty=None, mod_list=None, keep_reshade=False):
         """Kill the game and start it straight into a new campaign (the campaign's first faction) or a save, or
         (menu=True) into the main menu.
 
@@ -469,6 +472,8 @@ class Bridge:
         difficulty: campaign difficulty for a new campaign (1 easy, 0 normal, -1 hard, -2 very hard, -3 legendary),
         written as campaign_difficulty into preferences.script.txt (backed up; quit() puts it back). A direct start
         uses it (tested 2026-11-17: 1 and -1 read back by model():difficulty_level()); a save keeps its own.
+        ReShade (a dll such as dxgi.dll next to the exe) is renamed off for the run unless keep_reshade; quit() puts
+        it back.
         """
         if not campaign and not save and not menu:
             raise BridgeError("give a campaign key or a save name (or menu=True)")
@@ -497,6 +502,7 @@ class Bridge:
         self.difficulty_note = self.set_difficulty(difficulty) if difficulty is not None else ""
         self.requested_difficulty = None if difficulty is None or save else int(difficulty)
         self.save_note = self.backup_autosave() if backup_save else "autosave not backed up (caller does it)"
+        self.reshade_note = "ReShade kept as it is" if keep_reshade else self.reshade_off()
         self.launched = time.time(); self.launch_line = line
         self.run_start()  # remembered for later processes (status/end-turn after a crash)
         self._launch_detached()
@@ -633,6 +639,59 @@ class Bridge:
         os.replace(self.autosave_backup, self.autosave)
         return "autosave put back"
 
+    # ---- ReShade off for test runs, back on quit (user 2026-12-06 via IA: "ReShade off when you test and take pictures")
+    # ReShade sits next to the exe under a DirectX/OpenGL dll name; renaming it lets Windows' own dll load.
+    RESHADE_DLLS = ("dxgi.dll", "d3d9.dll", "d3d10.dll", "d3d11.dll", "opengl32.dll", "dinput8.dll")
+    RESHADE_OFF = ".rome2bridge_off"
+
+    def _is_reshade(self, path):
+        try:
+            with open(path, "rb") as f:
+                return b"ReShade" in f.read()
+        except OSError:
+            return False
+
+    def reshade_off(self):
+        """Rename a ReShade dll in the game folder to <name>.rome2bridge_off (game not running). Returns a note."""
+        done, notes = [], []
+        for name in self.RESHADE_DLLS:
+            p = self.cfg.game(name)
+            off = p + self.RESHADE_OFF
+            if os.path.exists(off):
+                if os.path.exists(p):
+                    # both: a dll came back while ours was off (reinstalled?): leave both, say so
+                    notes.append("%s and %s both exist: left as they are" % (name, name + self.RESHADE_OFF))
+                else:
+                    notes.append("%s already off (from an earlier start)" % name)
+                continue
+            if os.path.exists(p) and self._is_reshade(p):
+                os.replace(p, off)
+                done.append(name)
+        other = [f for f in os.listdir(self.cfg.game_dir) if "reshade_off" in f.lower() and
+                 not f.endswith(self.RESHADE_OFF)]
+        if other:
+            notes.append("renamed by another tool, left alone: " + ", ".join(other))
+        if done:
+            notes.insert(0, "ReShade off (%s renamed; quit puts it back)" % ", ".join(done))
+        return "; ".join(notes) or "no ReShade found"
+
+    def reshade_left(self):
+        return [n for n in self.RESHADE_DLLS if os.path.exists(self.cfg.game(n) + self.RESHADE_OFF)]
+
+    def reshade_on(self):
+        """Put back what reshade_off renamed (game not running). Returns a note, empty if nothing was off."""
+        back, notes = [], []
+        for name in self.reshade_left():
+            p = self.cfg.game(name)
+            if os.path.exists(p):
+                notes.append("%s exists again, so %s was kept" % (name, name + self.RESHADE_OFF))
+                continue
+            os.replace(p + self.RESHADE_OFF, p)
+            back.append(name)
+        if back:
+            notes.insert(0, "ReShade back on (%s)" % ", ".join(back))
+        return "; ".join(notes)
+
     def is_windowed(self):
         t = open(self.prefs, encoding="utf-8", errors="replace").read()
         return all(re.search(r"(?m)^%s;" % kv, t) for kv in ("gfx_fullscreen false", "x_res 1920", "y_res 1080"))
@@ -648,7 +707,7 @@ class Bridge:
         rules = "auto-click rules cleared" if self.auto_click_rules() else ""
         self.auto_click("")
         return "; ".join(x for x in (self.strip_startup_lines(), self.restore_user_script(), self.restore_prefs(),
-                                     self.restore_autosave(), rules) if x)
+                                     self.restore_autosave(), self.reshade_on(), rules) if x)
 
     def wait_bridge(self, timeout=300, min_ticks=1, screen=None, since=None):
         """Wait until the bridge ticks (heartbeat fresh and tick >= min_ticks) after the last start (or `since`), on
