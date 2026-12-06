@@ -122,6 +122,9 @@ python -m rome2bridge screenshot shot.png --full
   `emp_latium`): general candidate N (from 0), then bodyguard card K (from 1). It prints the new general's cqi and
   its units; `units[0]` is the bodyguard. At the army limit it stops with an error and leaves Raise Forces open.
 - `post-click --id ID` clicks a component that ignores `click` (posted mouse click at its centre), once it is shown.
+  `--right` posts a right click instead: it moves a selected army on the map, and on a unit card or a building slot it
+  opens the encyclopedia. `post-click X Y` takes client pixels, not the UI's own coordinates (`info` x/y): those
+  differ when the UI is scaled (DeI at 1920x1080: UI 2043x1149), so prefer `--id`, which scales.
 - `tree --root ID` starts at the first shown component with that id (ids repeat: there are several `list_box`).
 - `start --difficulty N` sets the campaign difficulty of a new campaign (1 easy, 0 normal, -1 hard, -2 very hard,
   -3 legendary) as `campaign_difficulty` in `preferences.script.txt`; `quit` puts yours back. A start from the main

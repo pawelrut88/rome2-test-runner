@@ -98,6 +98,7 @@ def main(argv=None):
     pc.add_argument("x", type=int, nargs="?"); pc.add_argument("y", type=int, nargs="?")
     pc.add_argument("--id", help="component id: waits until shown, clicks its centre"); pc.add_argument("--ctx")
     pc.add_argument("--timeout", type=float, default=30)
+    pc.add_argument("--right", action="store_true", help="right mouse button")
     hv = sub.add_parser("hover", help="move the real mouse over a UI component and wait (tooltips for a screenshot)")
     hv.add_argument("id"); hv.add_argument("--ctx"); hv.add_argument("--wait", type=float, default=2.5)
     si = sub.add_parser("skip-intro", help="press Esc while the campaign intro shows")
@@ -205,10 +206,10 @@ def main(argv=None):
         return out(b.post_key(int(args.vk, 0)))
     if cmd == "post-click":
         if args.id:
-            return out(b.post_click_id(args.id, args.ctx, args.timeout))
+            return out(b.post_click_id(args.id, args.ctx, args.timeout, right=args.right))
         if args.x is None or args.y is None:
             raise BridgeError("give x y, or --id")
-        return out(b.post_click(args.x, args.y))
+        return out(b.post_click(args.x, args.y, right=args.right))
     if cmd == "hover":
         return out(b.hover(args.id, args.ctx, args.wait))
     if cmd == "skip-intro":

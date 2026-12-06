@@ -1340,9 +1340,9 @@ class Bridge:
         ctypes.windll.user32.GetClientRect(hwnd, ctypes.byref(rc))
         return int((x + w / 2.0) * rc.right / float(rw or rc.right)), int((y + h / 2.0) * rc.bottom / float(rh or rc.bottom))
 
-    def post_click_id(self, id, ctx=None, timeout=30, wait=1):
+    def post_click_id(self, id, ctx=None, timeout=30, wait=1, right=False):
         """Posted click (post_click) at a component's centre, once it is shown (waits up to `timeout` s). For buttons
-        that ignore SimulateClick. Returns where it clicked."""
+        that ignore SimulateClick. right=True posts a right click. Returns where it clicked."""
         t0 = time.time()
         while True:
             try:
@@ -1359,12 +1359,13 @@ class Bridge:
             if time.time() - t0 > timeout:
                 raise empty or BridgeError("%s not shown after %d s" % (id, timeout))
             time.sleep(1)
-        self.post_click(p[0], p[1], wait)
-        return "posted click on %s at client %d,%d" % (id, p[0], p[1])
+        self.post_click(p[0], p[1], wait, right)
+        return "posted %sclick on %s at client %d,%d" % ("right " if right else "", id, p[0], p[1])
 
-    def post_click(self, x, y, wait=1):
+    def post_click(self, x, y, wait=1, right=False):
+        """Posted mouse click at client pixel x,y (the real cursor is moved there too). right=True: right button."""
         return self._ps("post_click.ps1", "-X", int(x), "-Y", int(y), "-Wait", wait, "-Process", self.cfg.process,
-                        "-Title", self.cfg.window_title or "*")
+                        "-Title", self.cfg.window_title or "*", "-Button", "right" if right else "left")
 
     def game_hwnd(self):
         """The game's main window: by title if the profile has one, else the largest visible top-level window of the
