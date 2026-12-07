@@ -63,7 +63,8 @@ window may come to the front, so check where your typing goes. Details in `READM
 
 - `pack/` builds `@rome2_bridge.pack`, a small mod the runner copies into the game's `data` folder for a run (and
   removes afterwards). Its `lua_scripts/all_scripted.lua` is CA's vanilla file plus a short tail that starts
-  Consul Scriptum (if installed) and then the bridge.
+  Consul Scriptum (if installed) and then the bridge. `lua_scripts/rome2_bridge_battle.lua` is the battle script the
+  bridge sets for campaign battles (`add_custom_battlefield`), so it runs there too.
 - `bridge/rome2_bridge.lua` runs inside the game: it answers Lua commands from a file, reads the UI, clicks buttons,
   and writes a heartbeat. It only reads the game and clicks, like a player.
 - `rome2bridge/` is the Python side: the library (`core.py`), the test runner (`testrun.py`), the desktop window
@@ -125,6 +126,25 @@ python -m rome2bridge screenshot shot.png --full
   `--right` posts a right click instead: it moves a selected army on the map, and on a unit card or a building slot it
   opens the encyclopedia. `post-click X Y` takes client pixels, not the UI's own coordinates (`info` x/y): those
   differ when the UI is scaled (DeI at 1920x1080: UI 2043x1149), so prefer `--id`, which scales.
+  `--double` posts a double click (a custom battle roster card adds its unit only on a double click); `--nth N` with
+  `--id` takes the Nth shown component with that id (the custom battle screen has two `button_change_faction`:
+  `--nth 2` is the defenders').
+- `post-wheel X Y [N]` posts N mouse wheel notches at client pixels X Y (+ = up; in a battle: zoom in towards that
+  point). It works only while the game window has focus. `post-drag X1 Y1 X2 Y2 [--left]` posts a mouse drag, right
+  button by default (in a battle: places the selected unit along the line). Both move the real cursor.
+- `battle ACTION [VALUE]` works in campaign battles: the bridge sets its own battle script for every campaign battle
+  (Rome II; not custom or historical battles from the menu). `hide` / `show` the battle UI, advisor box included (it
+  comes back by itself when the battle ends, so the results panel shows); `camera` prints where the camera is;
+  `units` lists every unit (`ref` = alliance/army/unit, unit key, men, position); `look REF [--dist M] [--rise R]`
+  puts the camera on a unit; `zoom F` moves the camera F times as far from what it looks at (0.5 = twice as close;
+  `--min-height` lets it go lower than the mouse can, default 1 m); `speed X` sets the battle speed (1 normal, 0.05
+  almost still). For a screenshot: `battle hide`, `battle speed 0.05`, `battle look 1/1/2 --dist 15`, `screenshot`.
+  The bridge runs in battle time: while the battle is paused, or after its end, it waits for a mouse move over the
+  UI, and `lua` (and every command) makes that move itself (it moves the real cursor). With the UI hidden AND the
+  battle paused there is nothing to move over: unpause in the game. Its battle script replaces any script a campaign
+  battle would have had; a file `rome2_bridge_no_battle.txt` in the game folder turns it off, and it stays off while
+  Consul's own `/use_in_battle` is on. A save may keep the setting; a battle whose script file is missing (as when
+  such a save is played without the bridge) still loaded normally in a test, up to deployment.
 - `tree --root ID` starts at the first shown component with that id (ids repeat: there are several `list_box`).
 - `start --difficulty N` sets the campaign difficulty of a new campaign (1 easy, 0 normal, -1 hard, -2 very hard,
   -3 legendary) as `campaign_difficulty` in `preferences.script.txt`; `quit` puts yours back. A start from the main

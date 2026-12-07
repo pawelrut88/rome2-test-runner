@@ -789,7 +789,10 @@ class Bridge:
         if hb and hb.get("no_game") and not hb.get("has_game"):
             raise BridgeError("this campaign has no game interface (no campaigns/<key>/scripting.lua: that file loads "
                               "EpisodicScripting, which makes it), so the bridge can't run commands here")
-        if not hb or hb["age_s"] > 10:
+        # battle: the bridge's timer runs in battle time, so it stands still while the battle is paused and after its
+        # end. A mouse move over the UI fires ComponentMouseOn, which runs one tick (tested 2026-12-07): nudge then.
+        nudge = bool(hb and hb.get("screen") == "battle" and hb["age_s"] > 3)
+        if not nudge and (not hb or hb["age_s"] > 10):
             raise BridgeError("bridge not alive (heartbeat %s)" % (hb and ("%ss old" % hb["age_s"])))
         with self.lock:
             self.seq += 1
@@ -799,8 +802,22 @@ class Bridge:
                 f.write("--id %s\n%s\n" % (cid, code))
             os.replace(tmp, self.CMD)
             t0 = time.time()
+            n_nudge = 0
             while time.time() - t0 < timeout:
                 time.sleep(0.25)
+                if time.time() - t0 > 1 + 2 * n_nudge and os.path.exists(self.CMD):
+                    # (checked while waiting too: the heartbeat can be fresh when sent, the battle paused right after)
+                    hb2 = self.heartbeat() or {}
+                    nudge = nudge or (hb2.get("screen") == "battle" and (hb2.get("age_s") or 0) > 3)
+                if nudge and os.path.exists(self.CMD) and time.time() - t0 > 1 + 2 * n_nudge:
+                    # moves the real cursor: the screen centre (results panel), the unit cards, the speed buttons
+                    x, y = ((960, 540), (960, 1040), (1803, 1056))[n_nudge % 3]
+                    n_nudge += 1
+                    try:
+                        self._ps("post_move.ps1", "-X", x, "-Y", y, "-Process", self.cfg.process,
+                                 "-Title", self.cfg.window_title or "*")
+                    except Exception:
+                        pass  # a nudge is only a help; the wait goes on
                 try:
                     with open(self.OUT, encoding="utf-8", errors="replace") as f:
                         res = json.load(f)
@@ -815,6 +832,10 @@ class Bridge:
                     raise BridgeError("game exited while waiting: %s; put back: %s" % (cause, self.put_back_after_exit()))
             # say what the bridge was doing, so a bug report shows whether the game's timer stopped or the command hung
             hb = self.heartbeat() or {}
+            if nudge:
+                raise BridgeError("no answer in %ss: the battle is paused or over, and the bridge runs in battle time "
+                                  "(mouse moves over the UI didn't reach it; with the UI hidden there is nothing to "
+                                  "move over). Unpause in the game; the command stays queued" % timeout)
             raise BridgeError("no answer in %ss (loading or AI turn? the command stays queued; heartbeat %ss old, "
                               "tick %s, command %s)" % (timeout, hb.get("age_s"), hb.get("tick"),
                                                         "not read yet" if os.path.exists(self.CMD) else "read"))
@@ -1316,13 +1337,30 @@ class Bridge:
         return "hover %s: ui %d,%d %dx%d (ui %dx%d, client %dx%d) -> client %d,%d, screen %d,%d" % (
             id, x, y, w, h, rw, rh, rc.right, rc.bottom, cx, cy, pt.x, pt.y)
 
-    def client_pos(self, id, ctx=None):
+    # the nth shown component with an id, in tree order (B.find_shown gives the first). IA 2026-12-07: custom battle has
+    # two shown button_change_faction (attacker, defender). Here, not in the pack, so no pack rebuild was needed.
+    _NTH_SHOWN = ("local B = ROME2_BRIDGE; local id, nth = %s, %d; local start = B.root(); local ctx = %s; "
+                  "if ctx then start = B.find(ctx); if not start then return nil end end; "
+                  "local hits, hit = 0, nil; local function walk(c, d) "
+                  "if hit or d > 20 then return end; local okv, vis = pcall(function() return c:Visible() end); "
+                  "if not okv or not vis then return end; local cid; pcall(function() cid = tostring(c:Id()) end); "
+                  "if cid == id then hits = hits + 1; if hits == nth then hit = c; return end end; "
+                  "local n = 0; pcall(function() n = c:ChildCount() end); "
+                  "for i = 0, n - 1 do pcall(function() walk(B.U(c:Find(i)), d + 1) end) end end; "
+                  "pcall(walk, start, 0); if hit and B.shown(hit) then return hit end; return nil")
+
+    def client_pos(self, id, ctx=None, nth=1):
         """Centre of a SHOWN component in the window's client pixels (the UI's coordinates scaled to the client area),
         or None while it isn't shown: a hidden component's position is not where it will be drawn (IA 2026-11-17: a
-        menu campaign button read (221,836) before its list opened)."""
-        r = self.lua("local B = ROME2_BRIDGE; local c = B.find_shown(%s, %s); if not c then return nil end; "
+        menu campaign button read (221,836) before its list opened). nth: the nth shown one with that id (from 1)."""
+        if int(nth) > 1:
+            find = "local c = (function() %s end)()" % (self._NTH_SHOWN % (lua_str(id), int(nth),
+                                                                            lua_str(ctx) if ctx else "nil"))
+        else:
+            find = "local c = ROME2_BRIDGE.find_shown(%s, %s)" % (lua_str(id), lua_str(ctx))
+        r = self.lua("local B = ROME2_BRIDGE; %s; if not c then return nil end; "
                      "local x, y = c:Position(); local w, h = c:Dimensions(); local rw, rh = B.root():Dimensions(); "
-                     "return {x, y, w, h, rw, rh}" % (lua_str(id), lua_str(ctx)))
+                     "return {x, y, w, h, rw, rh}" % find)
         if not r:
             return None
         import ctypes
@@ -1340,13 +1378,14 @@ class Bridge:
         ctypes.windll.user32.GetClientRect(hwnd, ctypes.byref(rc))
         return int((x + w / 2.0) * rc.right / float(rw or rc.right)), int((y + h / 2.0) * rc.bottom / float(rh or rc.bottom))
 
-    def post_click_id(self, id, ctx=None, timeout=30, wait=1, right=False):
+    def post_click_id(self, id, ctx=None, timeout=30, wait=1, right=False, double=False, nth=1):
         """Posted click (post_click) at a component's centre, once it is shown (waits up to `timeout` s). For buttons
-        that ignore SimulateClick. right=True posts a right click. Returns where it clicked."""
+        that ignore SimulateClick. right=True posts a right click, double=True a double click; nth = the nth shown
+        component with that id (from 1). Returns where it clicked."""
         t0 = time.time()
         while True:
             try:
-                p = self.client_pos(id, ctx)
+                p = self.client_pos(id, ctx, nth)
                 empty = None
             except BridgeError as e:
                 # no size yet: maybe not laid out yet (faction-switch 2026-11-23: rows made visible and laid out while
@@ -1357,15 +1396,69 @@ class Bridge:
             if p:
                 break
             if time.time() - t0 > timeout:
-                raise empty or BridgeError("%s not shown after %d s" % (id, timeout))
+                raise empty or BridgeError("%s%s not shown after %d s" % (
+                    id, " (no. %d)" % int(nth) if int(nth) > 1 else "", timeout))
             time.sleep(1)
-        self.post_click(p[0], p[1], wait, right)
-        return "posted %sclick on %s at client %d,%d" % ("right " if right else "", id, p[0], p[1])
+        self.post_click(p[0], p[1], wait, right, double)
+        return "posted %s%sclick on %s%s at client %d,%d" % ("right " if right else "", "double " if double else "", id,
+                                                            " (no. %d)" % int(nth) if int(nth) > 1 else "", p[0], p[1])
 
-    def post_click(self, x, y, wait=1, right=False):
-        """Posted mouse click at client pixel x,y (the real cursor is moved there too). right=True: right button."""
-        return self._ps("post_click.ps1", "-X", int(x), "-Y", int(y), "-Wait", wait, "-Process", self.cfg.process,
-                        "-Title", self.cfg.window_title or "*", "-Button", "right" if right else "left")
+    def post_click(self, x, y, wait=1, right=False, double=False):
+        """Posted mouse click at client pixel x,y (the real cursor is moved there too). right=True: right button;
+        double=True: a double click."""
+        a = ["-X", int(x), "-Y", int(y), "-Wait", wait, "-Process", self.cfg.process,
+             "-Title", self.cfg.window_title or "*", "-Button", "right" if right else "left"]
+        if double:
+            a.append("-Double")
+        return self._ps("post_click.ps1", *a)
+
+    def post_wheel(self, x, y, notches=5):
+        """Posted mouse wheel at client pixel x,y (real cursor moved there): + = up (battle: zoom in to the cursor)."""
+        self._ps("post_wheel.ps1", "-X", int(x), "-Y", int(y), "-N", int(notches), "-Process", self.cfg.process,
+                 "-Title", self.cfg.window_title or "*")
+        return "posted wheel %+d at client %d,%d" % (int(notches), int(x), int(y))
+
+    def post_drag(self, x1, y1, x2, y2, right=True):
+        """Posted mouse drag between client pixels (real cursor moved along). Right button by default (battle: place
+        the selected unit along the line)."""
+        self._ps("post_drag.ps1", "-X1", int(x1), "-Y1", int(y1), "-X2", int(x2), "-Y2", int(y2),
+                 "-Button", "right" if right else "left", "-Process", self.cfg.process,
+                 "-Title", self.cfg.window_title or "*")
+        return "posted %s drag client %d,%d -> %d,%d" % ("right" if right else "left", x1, y1, x2, y2)
+
+    # ---- battle (campaign battles: the bridge sets its battle script with add_custom_battlefield, 2026-12-07) --------
+    def battle_ui(self, hide=True):
+        """Hide (True) or show the battle UI, advisor box included (as the game's cutscenes do; for screenshots).
+        The bridge shows it again by itself when the battle ends (victory countdown)."""
+        return self.lua("return ROME2_BRIDGE.battle_ui(%s)" % ("true" if hide else "false"))
+
+    def battle_camera(self):
+        """Battle camera: position, target (what it looks at) and distance between them, in metres."""
+        return self.lua("return ROME2_BRIDGE.battle_camera()")
+
+    def battle_zoom(self, factor, secs=0.5, min_height=1):
+        """Camera `factor` times as far from what it looks at (0.5 = twice as close, 2 = twice as far), over secs
+        seconds. The camera's lowest height is set to min_height metres first, so it can go closer than the game lets
+        the mouse wheel (None keeps the game's limit)."""
+        mh = "false" if min_height is None else repr(float(min_height))
+        return self.lua("return ROME2_BRIDGE.battle_zoom(%r, %r, %s)" % (float(factor), float(secs), mh))
+
+    def battle_units(self):
+        """Every unit in the battle: ref ("alliance/army/unit", from 1; alliance 1 is usually the player's), unit key,
+        men alive, routing, position [x, height, z] in metres."""
+        return self.lua("return ROME2_BRIDGE.battle_units()")
+
+    def battle_look(self, ref, dist=30, rise=0.35, secs=0.5, min_height=1):
+        """Camera on a unit (ref from battle_units, e.g. "1/1/3"): dist metres away on the side the camera is now,
+        rise x dist above it, looking at the unit."""
+        mh = "false" if min_height is None else repr(float(min_height))
+        return self.lua("return ROME2_BRIDGE.battle_look(%s, %r, %r, %r, %s)" % (
+            lua_str(str(ref)), float(dist), float(rise), float(secs), mh))
+
+    def battle_speed(self, speed=1):
+        """Battle speed: 1 normal, below 1 slow motion (0.05 almost still, for screenshots). The bridge ticks in
+        battle time; from 0.05 up it still answers about once a second. The game's own pause stops it."""
+        return self.lua("return ROME2_BRIDGE.battle_speed(%r)" % float(speed))
 
     def game_hwnd(self):
         """The game's main window: by title if the profile has one, else the largest visible top-level window of the

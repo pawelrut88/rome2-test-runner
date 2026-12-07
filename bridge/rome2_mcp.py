@@ -98,10 +98,30 @@ def t_screenshot(a):
 def t_post_click(a):
     if a.get("id"):
         return B().post_click_id(a["id"], a.get("ctx"), float(a.get("timeout", 30)), a.get("wait", 1),
-                                 bool(a.get("right")))
+                                 bool(a.get("right")), bool(a.get("double")), int(a.get("nth", 1)))
     if a.get("x") is None or a.get("y") is None:
         raise BridgeError("give x and y, or id")
-    return B().post_click(a["x"], a["y"], a.get("wait", 1), bool(a.get("right"))) or "clicked"
+    return B().post_click(a["x"], a["y"], a.get("wait", 1), bool(a.get("right")), bool(a.get("double"))) or "clicked"
+def t_post_wheel(a): return B().post_wheel(a["x"], a["y"], int(a.get("notches", 5)))
+def t_post_drag(a): return B().post_drag(a["x1"], a["y1"], a["x2"], a["y2"], not a.get("left"))
+def t_battle(a):
+    act, v = a["action"], a.get("value")
+    if act in ("hide", "show"):
+        return B().battle_ui(act == "hide")
+    if act == "camera":
+        return B().battle_camera()
+    if act == "units":
+        return B().battle_units()
+    if v is None:
+        raise BridgeError("battle %s needs value" % act)
+    if act == "look":
+        return B().battle_look(str(v), float(a.get("dist", 30)), float(a.get("rise", 0.35)),
+                               float(a.get("secs", 0.5)), a.get("min_height", 1))
+    if act == "zoom":
+        return B().battle_zoom(float(v), float(a.get("secs", 0.5)), a.get("min_height", 1))
+    if act == "speed":
+        return B().battle_speed(float(v))
+    raise BridgeError("action: hide, show, camera, units, zoom, look or speed")
 def t_hover(a): return B().hover(a["id"], a.get("ctx"), float(a.get("wait", 2.5)))
 def t_key(a): return B().post_key(int(str(a.get("vk", "0x1B")), 0), a.get("wait", 1)) or "key sent"
 def t_skip_intro(a):
@@ -146,7 +166,13 @@ TOOLS = [
     ("screenshot", "Screenshot of the game window: 968 px wide by default (the reply gives the window size and the saved size); full=true for the window's own size; crop=[left, top, width, height] for a part at full size, in window pixels (title bar included, same pixels as a full picture).",
      S(full=BOOL, crop={"type": "array", "items": {"type": "integer"}, "minItems": 4, "maxItems": 4}), t_screenshot),
     ("post_click", "Fallback for buttons that ignore click: posted mouse click at client pixel x,y (window 1920x1080), or with id at that component's centre once it is shown (waits up to timeout s; a hidden component's position is wrong). right=true posts a right click (works: moves a selected army on the map; on a unit card or building slot opens the encyclopedia). Give x,y in client pixels, not the UI's own coordinates (they differ when the UI is scaled); id does the scaling.",
-     S(x=NUM, y=NUM, id=STR, ctx=STR, timeout=NUM, right=BOOL), t_post_click),
+     S(x=NUM, y=NUM, id=STR, ctx=STR, timeout=NUM, right=BOOL, double=BOOL, nth=NUM), t_post_click),
+    ("post_wheel", "Posted mouse wheel at client pixel x,y (real cursor moved there): notches + = up (in battle: zoom in towards that point), - = down. Works where the bridge's Lua doesn't run (custom battles from the menu). Only while the game window has focus (IA: no zoom once it lost focus).",
+     {"type": "object", "properties": {"x": NUM, "y": NUM, "notches": NUM}, "required": ["x", "y"]}, t_post_wheel),
+    ("post_drag", "Posted mouse drag from client x1,y1 to x2,y2 (real cursor moved along), right button unless left=true. In battle a right drag places the selected unit along the line.",
+     {"type": "object", "properties": {"x1": NUM, "y1": NUM, "x2": NUM, "y2": NUM, "left": BOOL}, "required": ["x1", "y1", "x2", "y2"]}, t_post_drag),
+    ("battle", "Campaign battles (the bridge runs there too; not custom battles from the menu): action hide/show = the battle UI and advisor box (shown again by itself when the battle ends); camera = position/target/distance; units = every unit (ref alliance/army/unit, unit key, men, routing, position [x, height, z]); zoom with value F = camera F times as far from what it looks at (0.5 = twice as close; min_height m lets it go lower than the game's limit, default 1); look with value REF (e.g. \"1/1/3\") = camera on that unit, dist m away (default 30), rise x dist above; speed with value X = battle speed (1 normal, 0.05 almost still for screenshots). The bridge runs in battle time: while the battle is paused or over it waits for a mouse move over the UI (done for you; moves the real cursor), and with the UI hidden and the battle paused it can't answer until unpaused.",
+     {"type": "object", "properties": {"action": {"type": "string", "enum": ["hide", "show", "camera", "units", "zoom", "look", "speed"]}, "value": {"type": ["number", "string"]}, "secs": NUM, "min_height": NUM, "dist": NUM, "rise": NUM}, "required": ["action"]}, t_battle),
     ("hover", "Move the REAL mouse cursor over a UI component (centre) and wait, so its tooltip shows in a screenshot. Brings the game window to the front.",
      {"type": "object", "properties": {"id": STR, "ctx": STR, "wait": NUM}, "required": ["id"]}, t_hover),
     ("key", "Post a key to the game window (virtual key code, default 0x1B = Esc).", S(vk=STR), t_key),

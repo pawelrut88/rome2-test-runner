@@ -16,7 +16,7 @@ if (-not (Test-Path "pack\build\@rome2_bridge.pack")) { throw "pack\build\@rome2
 if (-not (Test-Path "extras\build\@@0_PAW_legio_invicta.pack")) { throw "extras\build\@@0_PAW_legio_invicta.pack missing: run tools\build_legio_invicta.ps1 first" }
 if (-not (Test-Path "extras\build\@@0_PAW_legio_invicta_x100.pack")) { throw "extras\build\@@0_PAW_legio_invicta_x100.pack missing: run tools\build_legio_invicta.ps1 -Times 100 first" }
 $data = @(
-	"tools\post_key.ps1;tools", "tools\post_click.ps1;tools", "tools\game_shot.ps1;tools", "tools\skip_intro.ps1;tools",
+	"tools\post_key.ps1;tools", "tools\post_click.ps1;tools", "tools\post_wheel.ps1;tools", "tools\post_drag.ps1;tools", "tools\post_move.ps1;tools", "tools\game_shot.ps1;tools", "tools\skip_intro.ps1;tools",
 	"tools\crashsig.py;tools", "scripts\faction_report.lua;scripts", "scripts\progress_stats.lua;scripts", "pack\build\@rome2_bridge.pack;pack\build",
 	"extras\build\@@0_PAW_legio_invicta.pack;extras\build", "extras\build\@@0_PAW_legio_invicta_x100.pack;extras\build",
 	"rome2bridge\factions;rome2bridge\factions", "rome2bridge\maps;rome2bridge\maps"

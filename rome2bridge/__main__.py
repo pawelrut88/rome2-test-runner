@@ -99,6 +99,26 @@ def main(argv=None):
     pc.add_argument("--id", help="component id: waits until shown, clicks its centre"); pc.add_argument("--ctx")
     pc.add_argument("--timeout", type=float, default=30)
     pc.add_argument("--right", action="store_true", help="right mouse button")
+    pc.add_argument("--double", action="store_true", help="double click (custom battle roster: adds the unit)")
+    pc.add_argument("--nth", type=int, default=1, help="with --id: the Nth shown component with that id (from 1)")
+    pw = sub.add_parser("post-wheel", help="posted mouse wheel at client pixel x y (battle: + zooms in to that point)")
+    pw.add_argument("x", type=int); pw.add_argument("y", type=int)
+    pw.add_argument("notches", type=int, nargs="?", default=5, help="+ = up / zoom in, - = down (default 5)")
+    pd = sub.add_parser("post-drag", help="posted mouse drag between client pixels (right button by default)")
+    for a in ("x1", "y1", "x2", "y2"):
+        pd.add_argument(a, type=int)
+    pd.add_argument("--left", action="store_true", help="left button instead of right")
+    bt = sub.add_parser("battle", help="campaign battles: hide/show the UI, camera zoom, battle speed (for screenshots)")
+    bt.add_argument("action", choices=["hide", "show", "camera", "zoom", "look", "units", "speed"],
+                    help="hide/show the UI (advisor too); camera: where it is; zoom F: F times as far from what it "
+                         "looks at (0.5 = twice as close); look REF: camera on a unit (REF from units, e.g. 1/1/3); "
+                         "units: every unit (ref, unit key, men, position); speed X: 1 normal, 0.05 almost still")
+    bt.add_argument("value", nargs="?", help="zoom factor, unit ref (look) or speed")
+    bt.add_argument("--secs", type=float, default=0.5, help="zoom/look: camera move time in seconds")
+    bt.add_argument("--min-height", type=float, default=1, help="zoom/look: lowest camera height in metres (default "
+                    "1; the game's own limit is higher)")
+    bt.add_argument("--dist", type=float, default=30, help="look: metres from the unit (default 30)")
+    bt.add_argument("--rise", type=float, default=0.35, help="look: camera height above the unit as a share of dist")
     hv = sub.add_parser("hover", help="move the real mouse over a UI component and wait (tooltips for a screenshot)")
     hv.add_argument("id"); hv.add_argument("--ctx"); hv.add_argument("--wait", type=float, default=2.5)
     si = sub.add_parser("skip-intro", help="press Esc while the campaign intro shows")
@@ -206,10 +226,35 @@ def main(argv=None):
         return out(b.post_key(int(args.vk, 0)))
     if cmd == "post-click":
         if args.id:
-            return out(b.post_click_id(args.id, args.ctx, args.timeout, right=args.right))
+            return out(b.post_click_id(args.id, args.ctx, args.timeout, right=args.right, double=args.double,
+                                       nth=args.nth))
         if args.x is None or args.y is None:
             raise BridgeError("give x y, or --id")
-        return out(b.post_click(args.x, args.y, right=args.right))
+        if args.nth != 1:
+            raise BridgeError("--nth needs --id")
+        return out(b.post_click(args.x, args.y, right=args.right, double=args.double))
+    if cmd == "post-wheel":
+        return out(b.post_wheel(args.x, args.y, args.notches))
+    if cmd == "post-drag":
+        return out(b.post_drag(args.x1, args.y1, args.x2, args.y2, right=not args.left))
+    if cmd == "battle":
+        if args.action in ("hide", "show"):
+            return out(b.battle_ui(args.action == "hide"))
+        if args.action == "camera":
+            return out(b.battle_camera())
+        if args.action == "units":
+            return out(b.battle_units())
+        if args.value is None:
+            raise BridgeError("battle %s needs a value" % args.action)
+        if args.action == "look":
+            return out(b.battle_look(args.value, args.dist, args.rise, args.secs, args.min_height))
+        try:
+            v = float(args.value)
+        except ValueError:
+            raise BridgeError("battle %s needs a number" % args.action)
+        if args.action == "zoom":
+            return out(b.battle_zoom(v, args.secs, args.min_height))
+        return out(b.battle_speed(v))
     if cmd == "hover":
         return out(b.hover(args.id, args.ctx, args.wait))
     if cmd == "skip-intro":

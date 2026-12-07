@@ -48,6 +48,8 @@ $tail = [IO.File]::ReadAllBytes((Join-Path $root "pack\lua_scripts\bridge_tail.l
 $sep = [Text.Encoding]::ASCII.GetBytes("`r`n`r`n")
 [IO.File]::WriteAllBytes((Join-Path $stage "lua_scripts\all_scripted.lua"), [byte[]]($vbytes + $sep + $tail))
 Copy-Item (Join-Path $root "bridge\rome2_bridge.lua") (Join-Path $stage "lua_scripts\rome2_bridge.lua")
+# the battle script the bridge sets for campaign battles (add_custom_battlefield; Rome II only so far, 2026-12-07)
+if ($Game -eq "rome_2") { Copy-Item (Join-Path $root "pack\lua_scripts\rome2_bridge_battle.lua") (Join-Path $stage "lua_scripts\rome2_bridge_battle.lua") }
 
 # 3. pack
 if (Test-Path $Out) { Remove-Item -Force $Out }
