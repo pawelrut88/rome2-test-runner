@@ -103,6 +103,8 @@ def lua_str(s):
 
 
 class Bridge:
+    LAUNCH_GRACE_S = 120  # wait_bridge: how long after start the game's process may take to appear
+
     def __init__(self, cfg=None):
         self.cfg = cfg or load_config()
         if not self.cfg.game_dir or not os.path.isdir(self.cfg.game_dir):
@@ -712,7 +714,7 @@ class Bridge:
     def wait_bridge(self, timeout=300, min_ticks=1, screen=None, since=None):
         """Wait until the bridge ticks (heartbeat fresh and tick >= min_ticks) after the last start (or `since`), on
         `screen` ("menu" or "campaign") if given."""
-        t0 = time.time()
+        t0 = time.time(); seen = False
         since = self.launched if since is None else since
         while time.time() - t0 < timeout:
             hb = self.heartbeat()
@@ -735,9 +737,19 @@ class Bridge:
                     except BridgeError:
                         pass
                 return r
-            if self.launched and not self.running():
-                c = self.new_crashes()
-                return {"alive": False, "running": False, "crashes": c, "put_back": self.put_back_after_exit()}
+            # right after start the process may not be there yet (IA 2026-12-08: not running 2 s after the launch,
+            # running a moment later): "not running" counts as an exit only once the process was seen, or after
+            # LAUNCH_GRACE_S without it
+            if self.launched:
+                if self.running():
+                    seen = True
+                elif seen or time.time() - self.launched > self.LAUNCH_GRACE_S:
+                    c = self.new_crashes()
+                    r = {"alive": False, "running": False, "crashes": c}
+                    if not seen:
+                        r["why"] = "%s never appeared in the %d s after the launch" % (self.cfg.exe, self.LAUNCH_GRACE_S)
+                    r["put_back"] = self.put_back_after_exit()
+                    return r
             time.sleep(1)
         r = {"alive": False, "running": self.running(), "waited_s": timeout, "heartbeat": self.heartbeat()}
         why = self.pack_problems if self.launched else self.bridge_pack_problems()  # `wait` from another process
