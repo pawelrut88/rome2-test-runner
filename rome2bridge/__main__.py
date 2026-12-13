@@ -55,6 +55,8 @@ def main(argv=None):
     s.add_argument("--keep-display", action="store_true",
                    help="launch with your own display settings (default: windowed 1920x1080, yours back on quit)")
     w = sub.add_parser("wait", help="wait until the bridge ticks"); w.add_argument("--timeout", type=float, default=300)
+    w.add_argument("--player-turn", action="store_true", help="then also wait until it is your turn (a save made during "
+                                                              "the AI turns, e.g. auto_save, goes on with them)")
     sub.add_parser("quit", help="kill the game, remove any startup line from user.script.txt, put back the display "
                                 "settings and the auto_save.save that start backed up (not the mod list: see disable)")
     l = sub.add_parser("lua", help="run Lua in the game; 'return x' prints x")
@@ -71,6 +73,7 @@ def main(argv=None):
                                                         "buttons that ignore a plain click, e.g. button_recruitment)")
     rc = sub.add_parser("recruitment", help="open the recruitment panel (of the army led by --cqi, else the selected "
                                             "one) and list the unit keys recruitable there")
+    rc.add_argument("--close-list", action="store_true", help="then close the units list (for screenshots)")
     rc.add_argument("--cqi", type=int, help="the general's character cqi (= the N of character_row_N)")
     rs = sub.add_parser("research", help="queue a technology by its key (tries each tab of the technology panel)")
     rs.add_argument("tech"); rs.add_argument("--keep-open", action="store_true", help="leave the panel open")
@@ -85,11 +88,12 @@ def main(argv=None):
     e = sub.add_parser("end-turn", help="end the turn and wait for the next player turn")
     e.add_argument("--no-wait", action="store_true"); e.add_argument("--timeout", type=float, default=900)
     e.add_argument("--stall", type=float, default=90, help="report the screen if one faction's turn takes longer")
-    wt = sub.add_parser("wait-turn", help="wait for the next player turn without ending the turn")
+    wt = sub.add_parser("wait-turn", help="wait until it is the player's turn without ending the turn")
     wt.add_argument("--timeout", type=float, default=900); wt.add_argument("--stall", type=float, default=90)
     sh = sub.add_parser("screenshot", help="PNG of the game window (968 px wide unless --full or --crop)")
     sh.add_argument("out", nargs="?"); sh.add_argument("-o", "--out", dest="out_opt", metavar="OUT", help="same as the first argument")
     sh.add_argument("--full", action="store_true", help="the window's own size")
+    sh.add_argument("--no-tooltip", action="store_true", help="first move the mouse to the title bar, so no tooltip shows")
     sh.add_argument("--crop", type=int, nargs=4, metavar=("LEFT", "TOP", "WIDTH", "HEIGHT"),
                     help="a part of the window at full size, window pixels (title bar included)")
     k = sub.add_parser("key", help="post a key to the game window"); k.add_argument("vk", nargs="?", default="0x1B",
@@ -186,7 +190,7 @@ def main(argv=None):
         b.wait_restore()  # take the startup line out of user.script.txt before this process ends
         return out(r)
     if cmd == "wait":
-        return out(b.wait_bridge(args.timeout))
+        return out(b.wait_bridge(args.timeout, player_turn=args.player_turn))
     if cmd == "quit":
         return out(b.quit())
     if cmd == "lua":
@@ -201,7 +205,7 @@ def main(argv=None):
     if cmd == "click":
         return out(b.click(args.id, args.ctx, args.force, args.press))
     if cmd == "recruitment":
-        return out(b.recruitment(args.cqi))
+        return out(b.recruitment(args.cqi, close_list=args.close_list))
     if cmd == "research":
         return out(b.research(args.tech, close=not args.keep_open))
     if cmd == "raise-army":
@@ -221,7 +225,7 @@ def main(argv=None):
         path = args.out_opt or args.out
         if not path:
             raise BridgeError("give the output file: screenshot shot.png (or -o shot.png)")
-        return out(b.screenshot(path, full=args.full, crop=args.crop))
+        return out(b.screenshot(path, full=args.full, crop=args.crop, no_tooltip=args.no_tooltip))
     if cmd == "key":
         return out(b.post_key(int(args.vk, 0)))
     if cmd == "post-click":

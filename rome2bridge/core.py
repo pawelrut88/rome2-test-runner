@@ -711,9 +711,11 @@ class Bridge:
         return "; ".join(x for x in (self.strip_startup_lines(), self.restore_user_script(), self.restore_prefs(),
                                      self.restore_autosave(), self.reshade_on(), rules) if x)
 
-    def wait_bridge(self, timeout=300, min_ticks=1, screen=None, since=None):
+    def wait_bridge(self, timeout=300, min_ticks=1, screen=None, since=None, player_turn=False, turn_timeout=900):
         """Wait until the bridge ticks (heartbeat fresh and tick >= min_ticks) after the last start (or `since`), on
-        `screen` ("menu" or "campaign") if given."""
+        `screen` ("menu" or "campaign") if given. player_turn: on a campaign, then also wait (up to turn_timeout) until
+        it's the player's turn; the result's "player_turn" is True/False, and "turn" is wait_turn's result (a dialog that
+        stops the AI turns shows there as stalled; set auto_click rules after start to have offers answered)."""
         t0 = time.time(); seen = False
         since = self.launched if since is None else since
         while time.time() - t0 < timeout:
@@ -736,6 +738,11 @@ class Bridge:
                             r["story_screen"] = "shown: the map is not up yet; skip_intro closes it"
                     except BridgeError:
                         pass
+                    if player_turn:
+                        r["turn"] = self.wait_turn(turn_timeout)
+                        r["player_turn"] = bool(r["turn"].get("ended"))
+                        r["alive"] = not r["turn"].get("game_exited")
+                        r["heartbeat"] = r["turn"].pop("heartbeat", None) or hb
                 return r
             # right after start the process may not be there yet (IA 2026-12-08: not running 2 s after the launch,
             # running a moment later): "not running" counts as an exit only once the process was seen, or after
@@ -867,9 +874,10 @@ class Bridge:
         return self.lua("return ROME2_BRIDGE.click(%s, %s, %s, %s)" % (lua_str(id), lua_str(ctx), str(bool(force)).lower(),
                                                                      str(bool(press)).lower()))
 
-    def recruitment(self, cqi=None, timeout=10):
+    def recruitment(self, cqi=None, timeout=10, close_list=False):
         """Open the recruitment panel (for the army with this character cqi, else the selected one) and return
-        {"opened": bool, "units": [unit keys recruitable there]}; the cards are <unit key>_recruitable."""
+        {"opened": bool, "units": [unit keys recruitable there]}; the cards are <unit key>_recruitable.
+        close_list: then close the units list at the top right, which picking the army by cqi opens (for pictures)."""
         if cqi is not None:
             if not self.lua("return ROME2_BRIDGE.find_shown('character_row_%d', 'units_dropdown') ~= nil" % int(cqi)):
                 self.click("tab_units")
@@ -892,6 +900,8 @@ class Bridge:
             while units is None and time.time() - t0 < timeout:
                 time.sleep(0.5)
                 units = self.lua(read)
+        if close_list and self._shown("button_close", "units_dropdown"):
+            self.click("button_close", "units_dropdown")
         return {"opened": units is not None, "units": units or []}
 
     def _shown(self, id, ctx=None):
@@ -1068,7 +1078,7 @@ class Bridge:
         except OSError:
             return []
 
-    def end_turn(self, wait=True, timeout=900, stall=90, send=True):
+    def end_turn(self, wait=True, timeout=900, stall=90, send=True, start_n=None):
         """End the turn (the bridge retries every 15 s while a dialog blocks it) and wait for the next player turn.
 
         Returns {"ended": True, ...}, or {"stalled": True, "panels": [...]} when one faction's turn (or our pending
@@ -1076,7 +1086,8 @@ class Bridge:
         """
         self.run_start()  # note the game's start now, while it runs: needed to find a crash dump afterwards
         hb0 = self.heartbeat()
-        start_n = hb0["turn_starts"] if hb0 else 0
+        if start_n is None:  # wait_turn gives its own count (a turn may start between its reading and this one)
+            start_n = hb0["turn_starts"] if hb0 else 0
         if send:
             r = self.lua("return ROME2_BRIDGE.end_turn()")
             if str(r).startswith("not the player's turn"):
@@ -1188,11 +1199,20 @@ class Bridge:
                   ensure_ascii=False)
         return r
 
-    def wait_turn(self, timeout=900, stall=90):
-        hb0 = self.heartbeat()
-        if hb0 and hb0["human_turn"] and not hb0["want_end"]:
-            return {"ended": True, "already": True, "heartbeat": hb0}
-        return self.end_turn(timeout=timeout, stall=stall, send=False)
+    def wait_turn(self, timeout=900, stall=90, settle=10):
+        """Wait until it is the player's turn, without ending one: {"ended": True, ...} ("already" if it was), or what
+        end_turn returns at a stall, a defeat or a game exit. Also right after a load: a save made during the AI turns
+        (auto_save) goes on with them while the map and the bridge are up (IA 2026-12-13). Until the first turn start
+        after a load the bridge only guesses that it's the player's turn: that counts once it held for `settle` s."""
+        t0 = time.time()
+        while True:
+            hb = self.heartbeat()
+            if not (hb and hb["human_turn"] and not hb["want_end"]):
+                return self.end_turn(timeout=max(1, timeout - (time.time() - t0)), stall=stall, send=False,
+                                     start_n=hb["turn_starts"] if hb else None)
+            if hb["turn_starts"] > 0 or time.time() - t0 >= settle:
+                return {"ended": True, "already": True, "heartbeat": hb}
+            time.sleep(1)
 
     # ---- main menu: faction lists and starting as a chosen faction (2026-11-08) ------------------------------------
     # The bridge also runs in the front end (all_scripted.lua is loaded there too) and clicks the menu by id:
@@ -1513,11 +1533,25 @@ class Bridge:
         time.sleep(wait)  # let the game draw again before a screenshot
         return "restored" if not u32.IsIconic(hwnd) else "still minimized"
 
-    def screenshot(self, out, full=False, crop=None):
+    def clear_tooltip(self, wait=1.5):
+        """Move the real cursor to the game window's title bar, so no tooltip covers the picture: works from the map
+        and from buttons (tested 2026-12-13). Full screen has no title bar; the cursor then goes to the top edge."""
+        import ctypes
+        from ctypes import wintypes
+        r = wintypes.RECT()
+        ctypes.windll.user32.GetClientRect(self.game_hwnd(), ctypes.byref(r))
+        self._ps("post_move.ps1", "-X", (r.right or 1920) // 2, "-Y", -18, "-Process", self.cfg.process,
+                 "-Title", self.cfg.window_title or "*")
+        time.sleep(wait)
+
+    def screenshot(self, out, full=False, crop=None, no_tooltip=False):
         """PNG of the game window: 968 px wide by default, the window's own size if full, or crop=(left, top, width,
         height) in window pixels (top-left corner of the window, title bar included, is 0,0) at full size.
+        no_tooltip: first move the real cursor off the game's picture (clear_tooltip).
         Returns e.g. "printwindow=True window 1936x1119 saved 968x559"."""
         self.restore_window()
+        if no_tooltip:
+            self.clear_tooltip()
         args = ["-Out", out]
         if crop:
             left, top, width, height = map(int, crop)

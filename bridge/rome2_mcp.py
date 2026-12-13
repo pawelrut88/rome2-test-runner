@@ -52,7 +52,7 @@ def t_start(a):
 
 
 def t_wait_bridge(a):
-    r = B().wait_bridge(float(a.get("timeout", 300)))
+    r = B().wait_bridge(float(a.get("timeout", 300)), player_turn=bool(a.get("player_turn")))
     if r.get("crashes"):
         r["crash"] = B().crash_sig()
     return as_text(r)
@@ -63,7 +63,7 @@ def t_ui_tree(a): return as_text(B().ui_tree(a.get("root"), a.get("ctx"), int(a.
                                              bool(a.get("all")), int(a.get("max", 1500))))
 def t_ui_info(a): return as_text(B().ui_info(a["id"], a.get("ctx")))
 def t_click(a): return as_text(B().click(a["id"], a.get("ctx"), bool(a.get("force")), bool(a.get("press"))))
-def t_recruitment(a): return as_text(B().recruitment(a.get("cqi")))
+def t_recruitment(a): return as_text(B().recruitment(a.get("cqi"), close_list=bool(a.get("close_list"))))
 def t_research(a): return as_text(B().research(a["tech"], not a.get("keep_open")))
 def t_raise_army(a): return as_text(B().raise_army(a["province"], int(a.get("candidate", 0)), int(a.get("bodyguard", 1))))
 def t_factions(a): return as_text(B().factions(a.get("name")))
@@ -90,7 +90,8 @@ def t_wait_turn(a): return as_text(B().wait_turn(float(a.get("timeout", 900)), f
 def t_screenshot(a):
     p = os.path.join(tempfile.gettempdir(), "rome2bridge_shot.png")
     crop = a.get("crop")
-    msg = B().screenshot(p, full=bool(a.get("full")), crop=crop if crop else None)
+    msg = B().screenshot(p, full=bool(a.get("full")), crop=crop if crop else None,
+                         no_tooltip=bool(a.get("no_tooltip")))
     return [{"type": "image", "data": base64.b64encode(open(p, "rb").read()).decode(), "mimeType": "image/png"},
             {"type": "text", "text": msg}]
 
@@ -140,7 +141,7 @@ TOOLS = [
        mod_list={"type": "array", "items": {"type": "string"}, "description": "run with this mod list instead of the player's: user.script.txt lines or bare pack names, in load order; quit_game puts the player's back"},
        difficulty={"type": "integer", "description": "campaign difficulty of a new campaign: 1 easy, 0 normal, -1 hard, -2 very hard, -3 legendary (default: the player's setting)"},
        keep_reshade={"type": "boolean", "description": "leave ReShade on (default: a ReShade dll next to the exe is renamed off for the run; quit_game puts it back)"}), t_start),
-    ("wait_bridge", "Wait until the bridge ticks after start_game (heartbeat fresh); reports crashes, the campaign's difficulty (as the game uses it) and a 'Press any key' story screen still shown (skip_intro closes it).", S(timeout=NUM), t_wait_bridge),
+    ("wait_bridge", "Wait until the bridge ticks after start_game (heartbeat fresh); reports crashes, the campaign's difficulty (as the game uses it) and a 'Press any key' story screen still shown (skip_intro closes it). player_turn=true also waits until it is the player's turn (a save made during the AI turns, e.g. auto_save, goes on with them).", S(timeout=NUM, player_turn=BOOL), t_wait_bridge),
     ("lua", "Run Lua in the game's campaign state (global scope; helpers in ROME2_BRIDGE / B: B.game(), B.find(id,ctx), B.find_shown, B.info(c), B.U(address) = UI component, B.click, B.tree, B.factions, B.items(list), B.turn()). 'return x' sends x back as JSON.",
      {"type": "object", "properties": {"code": STR, "timeout": NUM}, "required": ["code"]}, t_lua),
     ("ui_tree", "UI component tree (shown ones only unless all): 'id [I] | text' lines. interactive=true lists only clickable ids.",
@@ -149,8 +150,8 @@ TOOLS = [
      {"type": "object", "properties": {"id": STR, "ctx": STR}, "required": ["id"]}, t_ui_info),
     ("click", "SimulateClick a UI component by id (first shown one), searched inside ctx if given. Only if shown, unless force. press=true sets the state 'down' first like a real mouse press: needed by buttons that ignore a plain click (button_recruitment).",
      {"type": "object", "properties": {"id": STR, "ctx": STR, "force": BOOL, "press": BOOL}, "required": ["id"]}, t_click),
-    ("recruitment", "Open the recruitment panel for the army whose general has this character cqi (the N of character_row_N), or the selected army, and return the unit keys recruitable there.",
-     S(cqi=NUM), t_recruitment),
+    ("recruitment", "Open the recruitment panel for the army whose general has this character cqi (the N of character_row_N), or the selected army, and return the unit keys recruitable there. close_list=true then closes the units list (for screenshots).",
+     S(cqi=NUM, close_list=BOOL), t_recruitment),
     ("research", "Queue a technology by its key through the technology panel (tries each category tab); returns the tab, its state before/after (active, not_available, researching) and queued. Closes the panel unless keep_open.",
      {"type": "object", "properties": {"tech": STR, "keep_open": BOOL}, "required": ["tech"]}, t_research),
     ("raise_army", "Raise a new army in a province you own (province key, e.g. emp_narbonensis) with general candidate N (from 0) and, where the game asks (DeI), bodyguard card K (from 1); returns the new general's cqi and its units (units[0] = bodyguard).",
@@ -158,13 +159,13 @@ TOOLS = [
     ("panels", "Shown top-level panels and their buttons (what is on screen).", S(), t_panels),
     ("end_turn", "End the turn (retried every 15 s while a dialog blocks it) and by default wait for the next player turn. Returns stalled + panels if a dialog waits, with evidence (a folder with a screenshot, window hung?, the game's CPU use, the bridge log's last lines); reports crashes.",
      S(wait=BOOL, timeout=NUM, stall=NUM), t_end_turn),
-    ("wait_turn", "Wait for the next player turn without sending end turn (after clearing a stalled end_turn).", S(timeout=NUM, stall=NUM), t_wait_turn),
+    ("wait_turn", "Wait until it is the player's turn without sending end turn (after clearing a stalled end_turn, or after loading a save made during the AI turns).", S(timeout=NUM, stall=NUM), t_wait_turn),
     ("factions", "Factions with land (or one by name): human, treasury, regions, forces, units, food.", S(name=STR), t_factions),
     ("auto_click", "Set auto-click rules, one per line '<context id> <button id>' ('-' = anywhere), one click per second while shown; or a preset name (%s: autoresolve battles, decline diplomacy offers, accept war declarations, decline an ally's call to war (join it if a mod hides the decline button), dilemma option 1, accept objectives, appoint the general offered when an army lost its own). Empty clears." % ", ".join(PRESETS),
      S(rules=STR), t_auto_click),
     ("skip_intro", "Close a 'Press any key to continue' story screen (DeI Alexander), then, while the campaign intro shows, wait `delay` s and press Esc (never on the map).", S(max=NUM, delay=NUM), t_skip_intro),
-    ("screenshot", "Screenshot of the game window: 968 px wide by default (the reply gives the window size and the saved size); full=true for the window's own size; crop=[left, top, width, height] for a part at full size, in window pixels (title bar included, same pixels as a full picture).",
-     S(full=BOOL, crop={"type": "array", "items": {"type": "integer"}, "minItems": 4, "maxItems": 4}), t_screenshot),
+    ("screenshot", "Screenshot of the game window: 968 px wide by default (the reply gives the window size and the saved size); full=true for the window's own size; crop=[left, top, width, height] for a part at full size, in window pixels (title bar included, same pixels as a full picture). no_tooltip=true first moves the real mouse to the title bar, so no tooltip covers the picture.",
+     S(full=BOOL, no_tooltip=BOOL, crop={"type": "array", "items": {"type": "integer"}, "minItems": 4, "maxItems": 4}), t_screenshot),
     ("post_click", "Fallback for buttons that ignore click: posted mouse click at client pixel x,y (window 1920x1080), or with id at that component's centre once it is shown (waits up to timeout s; a hidden component's position is wrong). right=true posts a right click (works: moves a selected army on the map; on a unit card or building slot opens the encyclopedia). Give x,y in client pixels, not the UI's own coordinates (they differ when the UI is scaled); id does the scaling.",
      S(x=NUM, y=NUM, id=STR, ctx=STR, timeout=NUM, right=BOOL, double=BOOL, nth=NUM), t_post_click),
     ("post_wheel", "Posted mouse wheel at client pixel x,y (real cursor moved there): notches + = up (in battle: zoom in towards that point), - = down. Works where the bridge's Lua doesn't run (custom battles from the menu). Only while the game window has focus (IA: no zoom once it lost focus).",

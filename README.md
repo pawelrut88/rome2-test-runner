@@ -116,6 +116,7 @@ python -m rome2bridge screenshot shot.png --full
   do nothing on a plain `click`: `button_recruitment` is one. It refuses an inactive button.
 - `recruitment [--cqi N]` opens the recruitment panel of the army whose general has character cqi N (the N of
   `character_row_N` in the units list), or of the selected army, and lists the unit keys recruitable there.
+  `--close-list` then closes the units list, for screenshots.
 - `research TECH_KEY [--keep-open]` opens the technology panel, finds the tech on its category tabs, picks it and
   closes the panel. It reports the state before and after: `active`, `not_available` (a prerequisite is missing),
   `researching` or `researched`. The game researches one tech at a time; a later pick replaces the earlier one.
@@ -165,7 +166,12 @@ python -m rome2bridge screenshot shot.png --full
 - `screenshot` saves the game window 968 px wide by default and prints both sizes
   (`window 1936x1119 saved 968x559`). `--full` keeps the window's own size; `--crop LEFT TOP WIDTH HEIGHT` saves a
   part of it at full size, in window pixels (the window's top-left corner, title bar included, is 0 0: the same
-  pixels as a `--full` picture).
+  pixels as a `--full` picture). `--no-tooltip` first moves your mouse to the window's title bar, so no tooltip
+  covers the picture.
+- The tactical map opens with `click button_tactical_map` and closes with
+  `click button_tactical_map --ctx campaign_tactical_map` (Esc does not close it).
+- `wait --player-turn` also waits until it is your turn. A save made during the AI turns (such as `auto_save`) goes on
+  with them after loading, while the map already shows. Set `autoclick test` first if AI offers should be answered.
 
 **Attila and Thrones of Britannia** (2026-11-12, for Consul testing): `--game attila` / `--game tob` (or
 `ROME2BRIDGE_GAME`; MCP server: set it in the server's environment). Build their pack with
