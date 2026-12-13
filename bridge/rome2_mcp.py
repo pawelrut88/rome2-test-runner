@@ -131,6 +131,7 @@ def t_skip_intro(a):
     n = B().skip_intro(int(a.get("max", 10)), float(a.get("delay", 5)))
     return as_text({"esc_presses": n, "story_screen": B().story})
 def t_quit(a): return "game stopped; " + B().quit()
+def t_take_over(a): return B().take_over()
 
 
 S = lambda **p: {"type": "object", "properties": p}
@@ -179,6 +180,7 @@ TOOLS = [
     ("hover", "Move the REAL mouse cursor over a UI component (centre) and wait, so its tooltip shows in a screenshot. Brings the game window to the front.",
      {"type": "object", "properties": {"id": STR, "ctx": STR, "wait": NUM}, "required": ["id"]}, t_hover),
     ("key", "Post a key to the game window (virtual key code, default 0x1B = Esc).", S(vk=STR), t_key),
+    ("take_over", "Make a running game that another AI session started this session's: otherwise the bridge refuses start, quit, Lua, clicks and keys on it. Only when that session or the user has agreed.", S(), t_take_over),
     ("quit_game", "Kill the game, remove any startup line from user.script.txt, put back the display settings and "
                   "the auto_save.save that start_game backed up, clear the auto-click rules.", S(), t_quit),
 ]
@@ -221,6 +223,9 @@ def handle(m):
 
 
 def main():
+    # whose game it is (Bridge.session_ids): an MCP server may not get the client's session id, but its parent is the
+    # client's process (Claude Code gives its own shell commands the same number as CLAUDE_PID)
+    os.environ.setdefault("CLAUDE_PID", str(os.getppid()))
     if "--selftest" in sys.argv:
         print([t[0] for t in TOOLS]); print(t_status({})); return
     log("server start")

@@ -57,6 +57,8 @@ def main(argv=None):
     w = sub.add_parser("wait", help="wait until the bridge ticks"); w.add_argument("--timeout", type=float, default=300)
     w.add_argument("--player-turn", action="store_true", help="then also wait until it is your turn (a save made during "
                                                               "the AI turns, e.g. auto_save, goes on with them)")
+    sub.add_parser("take-over", help="make a game that another AI session started this session's (the bridge refuses "
+                   "commands to it otherwise); only when that session or the user agrees")
     sub.add_parser("quit", help="kill the game, remove any startup line from user.script.txt, put back the display "
                                 "settings and the auto_save.save that start backed up (not the mod list: see disable)")
     l = sub.add_parser("lua", help="run Lua in the game; 'return x' prints x")
@@ -193,6 +195,8 @@ def main(argv=None):
         return out(r)
     if cmd == "wait":
         return out(b.wait_bridge(args.timeout, player_turn=args.player_turn))
+    if cmd == "take-over":
+        return out(b.take_over())
     if cmd == "quit":
         return out(b.quit())
     if cmd == "lua":

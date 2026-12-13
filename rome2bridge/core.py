@@ -171,6 +171,76 @@ class Bridge:
     def steam_running(self):
         return self._tasklist("steam.exe")
 
+    # ---- whose game is it ------------------------------------------------------------------------------------------
+    # Several AI sessions share one game, one at a time. start records which session started it; another session's
+    # start, quit, Lua, clicks, keys and auto-click rules are then refused (2026-12-13: after a refused start one
+    # session's chained scripts acted on another's running game). A person at a terminal or in the window has no
+    # session id and is never refused.
+    @staticmethod
+    def session_ids():
+        """What identifies this AI session, [] for a person: $ROME2BRIDGE_OWNER if set, else Claude Code's session ids
+        and the process id of the AI client (an MCP server has only that: rome2_mcp.py sets it)."""
+        e = os.environ
+        if e.get("ROME2BRIDGE_OWNER"):
+            return [e["ROME2BRIDGE_OWNER"]]
+        return [v for v in (e.get("CLAUDE_CODE_HOST_SESSION_ID"), e.get("CLAUDE_CODE_SESSION_ID"),
+                            e.get("CLAUDE_PID") and "pid:" + e["CLAUDE_PID"]) if v]
+
+    @property
+    def owner_file(self):
+        return self.cfg.game("rome2_bridge_owner.json")
+
+    def _set_owner(self):
+        ids = self.session_ids()
+        if ids:
+            tmp = "%s.%d.tmp" % (self.owner_file, os.getpid())
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump({"ids": ids, "launched": time.time(), "folder": os.getcwd()}, f)
+            os.replace(tmp, self.owner_file)
+        else:
+            self._clear_owner()
+
+    def _clear_owner(self):
+        if os.path.exists(self.owner_file):
+            os.remove(self.owner_file)
+
+    def other_owner(self):
+        """The record of another session that started the game now running (or starting), else None. A record left by
+        an earlier game (closed by hand, crashed) doesn't count: it must fit the running process's start time."""
+        try:
+            with open(self.owner_file, encoding="utf-8") as f:
+                rec = json.load(f)
+            ids, t = rec["ids"], float(rec["launched"])
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+        me = self.session_ids()
+        if not me or set(me) & set(ids):
+            return None
+        if time.time() - t < self.LAUNCH_GRACE_S:  # starting: the process may not be there yet
+            return rec
+        if not self.running():
+            return None
+        p = self.game_start_time()
+        return rec if p is None or t - 10 <= p <= t + self.LAUNCH_GRACE_S else None
+
+    def _check_owner(self, what):
+        rec = self.other_owner()
+        if rec:
+            raise BridgeError("%s refused: another session started this game (%s, at %s, from %s). Wait until it is done, "
+                              "or ask it or the user; `take-over` makes the game yours if they agree" % (
+                                  what, rec["ids"][0], time.strftime("%H:%M:%S", time.localtime(float(rec["launched"]))),
+                                  rec.get("folder")))
+
+    def take_over(self):
+        """Make the running game this session's (only when the session that started it, or the user, agrees)."""
+        rec = self.other_owner()
+        if not rec:
+            return "nothing to take over: no other session started the game that is running"
+        rec["taken_from"] = rec["ids"]; rec["ids"] = self.session_ids()  # "launched" stays: it fits the process
+        with open(self.owner_file, "w", encoding="utf-8") as f:
+            json.dump(rec, f)
+        return "the game is this session's now (was %s)" % rec["taken_from"][0]
+
     def kill(self):
         subprocess.run(["taskkill", "/F", "/IM", self.cfg.exe], capture_output=True, creationflags=NO_WINDOW)
         for _ in range(20):
@@ -179,6 +249,8 @@ class Bridge:
             time.sleep(0.5)
 
     def _ps(self, script, *args, timeout=60):
+        if script != "game_shot.ps1":  # a picture is harmless; keys, clicks and mouse moves are not
+            self._check_owner("input (%s)" % script)
         r = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
                             os.path.join(self.cfg.tools_dir, script), *map(str, args)],
                            capture_output=True, text=True, timeout=timeout, creationflags=NO_WINDOW)
@@ -249,6 +321,10 @@ class Bridge:
         left = [n for n, p in (("mod list", self.us_backup), ("preferences", self.prefs_backup),
                                ("auto_save.save", self.autosave_backup))
                 if os.path.exists(p)]
+        other = self.other_owner()
+        if other:
+            r["started_by"] = "another session (%s, from %s): its game, commands from here are refused" % (
+                other["ids"][0], other.get("folder"))
         if self.reshade_left():
             left.append("ReShade off (%s)" % ", ".join(n + self.RESHADE_OFF for n in self.reshade_left()))
         if left and not running:
@@ -485,6 +561,8 @@ class Bridge:
             raise BridgeError("difficulty must be 1 (easy), 0 (normal), -1 (hard), -2 (very hard) or -3 (legendary)")
         if check_steam and not self.steam_running():
             raise BridgeError("Steam is not running: start Steam first (the game crashes while loading without it)")
+        self._check_owner("start")
+        self._set_owner()
         self.kill()
         # the auto-click rules too: left from the last game they silently closed every popup in the next one (IA
         # 2026-11-13); set them again after start (the test runner does)
@@ -509,6 +587,7 @@ class Bridge:
         self.reshade_note = "ReShade kept as it is" if keep_reshade else self.reshade_off()
         self.launched = time.time(); self.launch_line = line
         self.run_start()  # remembered for later processes (status/end-turn after a crash)
+        self._set_owner()
         self._launch_detached()
 
         def restore():
@@ -705,11 +784,13 @@ class Bridge:
             self._restore_thread.join()
 
     def quit(self):
+        self._check_owner("quit")
         self.kill()
         if self.running():
             return self.strip_startup_lines() + "; game still running, preferences and autosave not put back"
         rules = "auto-click rules cleared" if self.auto_click_rules() else ""
         self.auto_click("")
+        self._clear_owner()
         return "; ".join(x for x in (self.strip_startup_lines(), self.restore_user_script(), self.restore_prefs(),
                                      self.restore_autosave(), self.reshade_on(), rules) if x)
 
@@ -772,6 +853,8 @@ class Bridge:
         auto_save.save.rome2bridge_after_exit (overwritten each time) before the player's comes back."""
         if self.running():
             return "game still running: nothing put back"
+        if self.other_owner():
+            return "another session is starting the game: nothing put back"
         try:
             if os.path.exists(self.autosave_backup) and os.path.exists(self.autosave):
                 shutil.copy2(self.autosave, self.autosave + ".rome2bridge_after_exit")
@@ -806,6 +889,7 @@ class Bridge:
                 raise BridgeError("not sent: %s %s" % (name, why))
         if not self.running():
             raise BridgeError("game is not running")
+        self._check_owner("command")
         hb = self.heartbeat()
         if hb and hb.get("no_game") and not hb.get("has_game"):
             raise BridgeError("this campaign has no game interface (no campaigns/<key>/scripting.lua: that file loads "
@@ -1071,6 +1155,7 @@ class Bridge:
 
     def auto_click(self, rules):
         """Set auto-click rules (text, one '<context id> <button id>' per line, or a preset name); empty clears."""
+        self._check_owner("auto-click rules")
         rules = PRESETS.get((rules or "").strip(), rules or "").strip()
         if not rules:
             if os.path.exists(self.CLICK):
