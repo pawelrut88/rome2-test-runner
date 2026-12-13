@@ -113,8 +113,10 @@ def main(argv=None):
         pd.add_argument(a, type=int)
     pd.add_argument("--left", action="store_true", help="left button instead of right")
     bt = sub.add_parser("battle", help="campaign battles: hide/show the UI, camera zoom, battle speed (for screenshots)")
-    bt.add_argument("action", choices=["hide", "show", "camera", "zoom", "look", "units", "speed"],
-                    help="hide/show the UI (advisor too); camera: where it is; zoom F: F times as far from what it "
+    bt.add_argument("action", choices=["deploy", "start", "hide", "show", "camera", "zoom", "look", "units", "speed"],
+                    help="deploy: wait for the battle to load and press Start deployment in the weather box if it "
+                         "shows; start: the same, then Start Battle; hide/show the UI (advisor "
+                         "too); camera: where it is; zoom F: F times as far from what it "
                          "looks at (0.5 = twice as close); look REF: camera on a unit (REF from units, e.g. 1/1/3); "
                          "units: every unit (ref, unit key, men, position); speed X: 1 normal, 0.05 almost still")
     bt.add_argument("value", nargs="?", help="zoom factor, unit ref (look) or speed")
@@ -244,6 +246,8 @@ def main(argv=None):
     if cmd == "battle":
         if args.action in ("hide", "show"):
             return out(b.battle_ui(args.action == "hide"))
+        if args.action in ("deploy", "start"):
+            return out(b.battle_start(args.action == "deploy"))
         if args.action == "camera":
             return out(b.battle_camera())
         if args.action == "units":

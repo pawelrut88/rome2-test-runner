@@ -24,7 +24,7 @@ BRIDGE_PACK = "@rome2_bridge.pack"
 
 # rules for unattended end-turn tests (rome2-bridge project, 2026-11-07): decline AI diplomacy offers and then press
 # the end-diplomacy button, accept war declarations (only an OK button), decline an ally's call to war (or join it when a mod hides decline), take the first
-# dilemma option, accept objective popups. The offer screen itself is button_set2: never accept there.
+# dilemma option that is open, accept objective popups. The offer screen itself is button_set2: never accept there.
 PRESETS = {
     "test": "\n".join([
         # battles: autoresolve (ids and order from the IA project's autoplay run, 2026-11-06)
@@ -41,7 +41,9 @@ PRESETS = {
         # an ally's call to war whose decline button a mod hides (IA 2026-11-13: event_ally_attacked shows only
         # assist_button1): join. Rules go in order and the first shown one is clicked, so decline wins when shown
         "events assist_button1",
-        "dilemma1_window dilemma_button",
+        # each choice has its own window (dilemma1_window .. dilemma4_window, all with a dilemma_button), and a choice
+        # can be greyed out: search the whole panel; the bridge skips greyed-out buttons (IA 2026-12-13)
+        "events dilemma_button",
         "events button_accept",
         # "Duty Calls" (an army lost its general): the tick appoints the general shown. IA 2026-11-16: panels lists
         # events ['button_hire'] and clicking it closed the dialog; a posted click on the tick did nothing
@@ -67,7 +69,7 @@ def missing_preset_rules(panels, rules):
             if not isinstance(p, dict) or not isinstance(p.get("buttons"), list) or btn not in p["buttons"]:
                 continue
             # events and diplomacy_dropdown are top-level panels (seen in panels output): they must match exactly;
-            # other contexts (button_set3, dilemma1_window, ...) sit inside a panel
+            # other contexts (button_set3, ...) sit inside a panel
             # a nested context: the generic button_accept only when the context itself is listed in that panel (panels
             # lists ids with "button" in them: button_set3 shows, as in game 2026-11-22); the offer screen button_set2
             # has a button_accept too, and the preset never accepts an offer
@@ -876,12 +878,15 @@ class Bridge:
 
     def recruitment(self, cqi=None, timeout=10, close_list=False):
         """Open the recruitment panel (for the army with this character cqi, else the selected one) and return
-        {"opened": bool, "units": [unit keys recruitable there]}; the cards are <unit key>_recruitable.
+        {"opened": bool, "units": [unit keys on the cards], "locked": [those of them greyed out now]}; the cards are
+        <unit key>_recruitable. The panel lists units the army can't recruit too at times (DeI 2026-12-13: 10 cards,
+        then 24 with 14 greyed out, after closing and opening it): only units not in "locked" can be recruited.
         close_list: then close the units list at the top right, which picking the army by cqi opens (for pictures)."""
         if cqi is not None:
             if not self.lua("return ROME2_BRIDGE.find_shown('character_row_%d', 'units_dropdown') ~= nil" % int(cqi)):
                 self.click("tab_units")
-                time.sleep(1)
+                # the rows can take longer than a second (IA 2026-12-13: "not found" right after a battle)
+                self._wait_shown("character_row_%d" % int(cqi), "units_dropdown")
             r = self.click("character_row_%d" % int(cqi), "units_dropdown")
             if r != "clicked":
                 raise BridgeError("army %s: %s (character_row_%d in the units list)" % (cqi, r, int(cqi)))
@@ -889,7 +894,8 @@ class Bridge:
         read = ("local B = ROME2_BRIDGE; local p = B.find_shown('recruitment_options'); if not p then return nil end; "
                 "local r = {}; local function w(c, d) if d > 8 then return end; local id = ''; "
                 "pcall(function() id = tostring(c:Id()) end); local k = id:match('^(.+)_recruitable$'); "
-                "if k then r[#r + 1] = k; return end; local n = 0; pcall(function() n = c:ChildCount() end); "
+                "if k then r[#r + 1] = k .. (tostring(c:CurrentState()):find('inactive') and '|locked' or ''); return end; "
+                "local n = 0; pcall(function() n = c:ChildCount() end); "
                 "for i = 0, n - 1 do pcall(function() w(B.U(c:Find(i)), d + 1) end) end end; w(p, 0); return r")
         units = self.lua(read)
         if units is None:
@@ -900,9 +906,12 @@ class Bridge:
             while units is None and time.time() - t0 < timeout:
                 time.sleep(0.5)
                 units = self.lua(read)
+        opened = units is not None
         if close_list and self._shown("button_close", "units_dropdown"):
             self.click("button_close", "units_dropdown")
-        return {"opened": units is not None, "units": units or []}
+        units = units or []
+        return {"opened": opened, "units": [u.split("|")[0] for u in units],
+                "locked": [u.split("|")[0] for u in units if u.endswith("|locked")]}
 
     def _shown(self, id, ctx=None):
         return bool(self.lua("return ROME2_BRIDGE.find_shown(%s, %s) ~= nil" % (lua_str(id), lua_str(ctx))))
@@ -1463,6 +1472,59 @@ class Bridge:
         """Hide (True) or show the battle UI, advisor box included (as the game's cutscenes do; for screenshots).
         The bridge shows it again by itself when the battle ends (victory countdown)."""
         return self.lua("return ROME2_BRIDGE.battle_ui(%s)" % ("true" if hide else "false"))
+
+    # what a battle waits for before it starts: (step, the panel its button_battle_start is in), as in the live UI
+    # (2026-12-13: the game renames the layout file's pre_battle_wait to waiting_panel)
+    BATTLE_STEPS = (("weather", "waiting_panel"), ("deployment", "deployment_end_sp"))
+
+    def _battle_step(self):
+        """The start button showing now: "weather", "deployment", or None."""
+        return self.lua("for _, s in ipairs({%s}) do if ROME2_BRIDGE.find_shown('button_battle_start', s[2], true) then "
+                        "return s[1] end end return nil" % ", ".join("{'%s', '%s'}" % s for s in self.BATTLE_STEPS))
+
+    def battle_start(self, deploy_only=False, timeout=240):
+        """From a loading battle to the fight: press "Start deployment" in the weather box (shown only when the attacker
+        may wait for better weather), then "Start Battle". deploy_only: stop at deployment, with the soldiers on the
+        field. The UI is shown while it works and hidden again if it was. Returns {"phase", "pressed": [steps]}."""
+        t0 = time.time(); pressed = []; hidden = False; tries = {}; phase = None
+        try:
+            while time.time() - t0 < timeout:
+                if not self.running():
+                    raise BridgeError("the game exited")
+                hb = self.heartbeat()
+                if not hb or hb.get("screen") != "battle":  # still loading
+                    # the campaign's timer stops when the battle loads: still ticking = no battle is coming
+                    if hb and hb["age_s"] < 3 and time.time() - t0 > 30:
+                        raise BridgeError("no battle is loading: the game is still on the %s screen" % hb.get("screen"))
+                    time.sleep(1)
+                    continue
+                phase = hb.get("battle_phase")
+                if phase in ("Deployed", "VictoryCountdown", "Complete"):
+                    return {"phase": phase, "pressed": pressed}
+                if hb.get("battle_ui_hidden"):
+                    self.battle_ui(False); hidden = True
+                    time.sleep(1)
+                step = self._battle_step()
+                if step == "deployment" and deploy_only:
+                    return {"phase": phase, "pressed": pressed}
+                if step:
+                    ctx = dict(self.BATTLE_STEPS)[step]
+                    n = tries[step] = tries.get(step, 0) + 1
+                    # a UI click first; if the button is still there after it, a posted click
+                    if n % 2:
+                        self.click("button_battle_start", ctx)
+                    else:
+                        self.post_click_id("button_battle_start", ctx, timeout=5)
+                    if step not in pressed:
+                        pressed.append(step)
+                    time.sleep(3)
+                time.sleep(1)
+            raise BridgeError("the battle did not %s in %d s (pressed: %s, heartbeat %s)" % (
+                "reach deployment" if deploy_only else "start", timeout, ", ".join(pressed) or "nothing", self.heartbeat()))
+        finally:
+            # not once it is over: the results panel must stay visible
+            if hidden and phase not in ("VictoryCountdown", "Complete") and self.running():
+                self.battle_ui(True)
 
     def battle_camera(self):
         """Battle camera: position, target (what it looks at) and distance between them, in metres."""

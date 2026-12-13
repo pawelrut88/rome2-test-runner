@@ -190,8 +190,15 @@ function B.info(c)
 end
 
 -- click: only if shown, unless force
+-- a greyed-out button: the layouts' states for it are "inactive" and "selected_inactive"
+function B.disabled(c)
+	local ok, st = pcall(function() return tostring(c:CurrentState()) end)
+	return ok and st:find("inactive") ~= nil
+end
+
 -- first SHOWN component with this id under ctx (or root): ids repeat, and Find returns the first, often a hidden one
-function B.find_shown(id, ctx)
+-- enabled: skip greyed-out ones
+function B.find_shown(id, ctx, enabled)
 	local start = B.root()
 	if ctx and ctx ~= "-" and ctx ~= "" then start = B.find(ctx); if not start then return nil end end
 	local hit
@@ -200,7 +207,7 @@ function B.find_shown(id, ctx)
 		local okv, vis = pcall(function() return c:Visible() end)
 		if not okv or not vis then return end
 		local cid; pcall(function() cid = tostring(c:Id()) end)
-		if cid == id then hit = c; return end
+		if cid == id and not (enabled and B.disabled(c)) then hit = c; return end
 		local n = 0; pcall(function() n = c:ChildCount() end)
 		for i = 0, n - 1 do pcall(function() walk(U(c:Find(i)), d + 1) end) end
 	end
@@ -388,8 +395,9 @@ local function click_rules()
 	for _, line in ipairs(rules) do
 		local ctxid, btn = line:match("^%s*(%S+)%s+(%S+)")
 		if ctxid and btn and ctxid:sub(1, 1) ~= "#" then
-			-- ids repeat and Find returns the first, often a hidden one: look for a shown one
-			local c = B.find_shown(btn, ctxid)
+			-- ids repeat and Find returns the first, often a hidden one: look for a shown one. Greyed-out ones are
+			-- skipped: a dilemma's first choices can be closed (IA 2026-12-13, in debt: only the third was open)
+			local c = B.find_shown(btn, ctxid, true)
 			if c and (ctxid == "-" or B.shown(B.find(ctxid) or c)) then
 				pcall(function() c:SimulateClick() end)
 				B.log("auto-click " .. btn .. " in " .. ctxid)

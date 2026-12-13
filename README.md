@@ -29,8 +29,8 @@ clicked in the table in yellow (here Rome), and every faction's numbers (change 
 ## What it does
 
 - **Test runs:** one campaign or all of them, one faction or all playable ones, N end turns each. Dialogs are
-  answered by themselves (diplomacy declined, war accepted, dilemma option 1, battles autoresolved, captives
-  released, a new general appointed when an army lost its own, intro skipped).
+  answered by themselves (diplomacy declined, war accepted, a dilemma's first open option, battles autoresolved,
+  captives released, a new general appointed when an army lost its own, intro skipped).
 - **Pause / Continue / Stop** a run; the game stays open while paused.
 - **Save every N turns** (copied from the autosave to its own file, never Quick Save).
 - **Progress window:** each turn's map of who owns what next to a table of every faction (regions, armies, navies,
@@ -115,7 +115,8 @@ python -m rome2bridge screenshot shot.png --full
 - `click --press ID` sets the button's state to "down" before the click, as a real mouse press does. Some buttons
   do nothing on a plain `click`: `button_recruitment` is one. It refuses an inactive button.
 - `recruitment [--cqi N]` opens the recruitment panel of the army whose general has character cqi N (the N of
-  `character_row_N` in the units list), or of the selected army, and lists the unit keys recruitable there.
+  `character_row_N` in the units list), or of the selected army, and lists the unit keys on its cards (`units`)
+  and which of them are greyed out (`locked`: shown, but not recruitable now).
   `--close-list` then closes the units list, for screenshots.
 - `research TECH_KEY [--keep-open]` opens the technology panel, finds the tech on its category tabs, picks it and
   closes the panel. It reports the state before and after: `active`, `not_available` (a prerequisite is missing),
@@ -134,7 +135,9 @@ python -m rome2bridge screenshot shot.png --full
   point). It works only while the game window has focus. `post-drag X1 Y1 X2 Y2 [--left]` posts a mouse drag, right
   button by default (in a battle: places the selected unit along the line). Both move the real cursor.
 - `battle ACTION [VALUE]` works in campaign battles: the bridge sets its own battle script for every campaign battle
-  (Rome II; not custom or historical battles from the menu). `hide` / `show` the battle UI, advisor box included (it
+  (Rome II; not custom or historical battles from the menu). `deploy` waits for the battle to load and presses
+  "Start deployment" in the weather box if it shows (until then the soldiers aren't drawn); `start` does that and
+  then presses "Start Battle", which stays on screen until then even with the UI hidden. `hide` / `show` the battle UI, advisor box included (it
   comes back by itself when the battle ends, so the results panel shows); `camera` prints where the camera is;
   `units` lists every unit (`ref` = alliance/army/unit, unit key, men, position); `look REF [--dist M] [--rise R]`
   puts the camera on a unit; `zoom F` moves the camera F times as far from what it looks at (0.5 = twice as close;
@@ -155,7 +158,8 @@ python -m rome2bridge screenshot shot.png --full
   from `data`, or the one in `data` is not the current build in `pack\build`, it says so at once (`warning`, and
   `why` when the wait runs out). `install` / `enable` fix it.
 - `autoclick` rules last until `autoclick --clear`, `quit` or the next `start` (both clear them, so set them after
-  start). `status` shows how many are in force (`auto_click_rules`).
+  start). `status` shows how many are in force (`auto_click_rules`). Greyed-out buttons are skipped. For dilemmas use
+  `events dilemma_button`: each choice has its own window, so `dilemma1_window dilemma_button` only sees the first.
 - `enable <pack>` adds a pack as the first mod line; one already in the list keeps its place, except
   `@rome2_bridge.pack`, which always goes first (its `all_scripted.lua` must come before Consul's).
   `replace <old> <new>` puts `new` in `old`'s place (same load order).

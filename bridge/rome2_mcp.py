@@ -109,6 +109,8 @@ def t_battle(a):
     act, v = a["action"], a.get("value")
     if act in ("hide", "show"):
         return B().battle_ui(act == "hide")
+    if act in ("deploy", "start"):
+        return B().battle_start(act == "deploy")
     if act == "camera":
         return B().battle_camera()
     if act == "units":
@@ -122,7 +124,7 @@ def t_battle(a):
         return B().battle_zoom(float(v), float(a.get("secs", 0.5)), a.get("min_height", 1))
     if act == "speed":
         return B().battle_speed(float(v))
-    raise BridgeError("action: hide, show, camera, units, zoom, look or speed")
+    raise BridgeError("action: deploy, start, hide, show, camera, units, zoom, look or speed")
 def t_hover(a): return B().hover(a["id"], a.get("ctx"), float(a.get("wait", 2.5)))
 def t_key(a): return B().post_key(int(str(a.get("vk", "0x1B")), 0), a.get("wait", 1)) or "key sent"
 def t_skip_intro(a):
@@ -150,7 +152,7 @@ TOOLS = [
      {"type": "object", "properties": {"id": STR, "ctx": STR}, "required": ["id"]}, t_ui_info),
     ("click", "SimulateClick a UI component by id (first shown one), searched inside ctx if given. Only if shown, unless force. press=true sets the state 'down' first like a real mouse press: needed by buttons that ignore a plain click (button_recruitment).",
      {"type": "object", "properties": {"id": STR, "ctx": STR, "force": BOOL, "press": BOOL}, "required": ["id"]}, t_click),
-    ("recruitment", "Open the recruitment panel for the army whose general has this character cqi (the N of character_row_N), or the selected army, and return the unit keys recruitable there. close_list=true then closes the units list (for screenshots).",
+    ("recruitment", "Open the recruitment panel for the army whose general has this character cqi (the N of character_row_N), or the selected army, and return the unit keys on its cards (units) and which of them are greyed out (locked: not recruitable now). close_list=true then closes the units list (for screenshots).",
      S(cqi=NUM, close_list=BOOL), t_recruitment),
     ("research", "Queue a technology by its key through the technology panel (tries each category tab); returns the tab, its state before/after (active, not_available, researching) and queued. Closes the panel unless keep_open.",
      {"type": "object", "properties": {"tech": STR, "keep_open": BOOL}, "required": ["tech"]}, t_research),
@@ -161,7 +163,7 @@ TOOLS = [
      S(wait=BOOL, timeout=NUM, stall=NUM), t_end_turn),
     ("wait_turn", "Wait until it is the player's turn without sending end turn (after clearing a stalled end_turn, or after loading a save made during the AI turns).", S(timeout=NUM, stall=NUM), t_wait_turn),
     ("factions", "Factions with land (or one by name): human, treasury, regions, forces, units, food.", S(name=STR), t_factions),
-    ("auto_click", "Set auto-click rules, one per line '<context id> <button id>' ('-' = anywhere), one click per second while shown; or a preset name (%s: autoresolve battles, decline diplomacy offers, accept war declarations, decline an ally's call to war (join it if a mod hides the decline button), dilemma option 1, accept objectives, appoint the general offered when an army lost its own). Empty clears." % ", ".join(PRESETS),
+    ("auto_click", "Set auto-click rules, one per line '<context id> <button id>' ('-' = anywhere), one click per second while shown; or a preset name (%s: autoresolve battles, decline diplomacy offers, accept war declarations, decline an ally's call to war (join it if a mod hides the decline button), a dilemma's first open option, accept objectives, appoint the general offered when an army lost its own). Empty clears." % ", ".join(PRESETS),
      S(rules=STR), t_auto_click),
     ("skip_intro", "Close a 'Press any key to continue' story screen (DeI Alexander), then, while the campaign intro shows, wait `delay` s and press Esc (never on the map).", S(max=NUM, delay=NUM), t_skip_intro),
     ("screenshot", "Screenshot of the game window: 968 px wide by default (the reply gives the window size and the saved size); full=true for the window's own size; crop=[left, top, width, height] for a part at full size, in window pixels (title bar included, same pixels as a full picture). no_tooltip=true first moves the real mouse to the title bar, so no tooltip covers the picture.",
@@ -172,8 +174,8 @@ TOOLS = [
      {"type": "object", "properties": {"x": NUM, "y": NUM, "notches": NUM}, "required": ["x", "y"]}, t_post_wheel),
     ("post_drag", "Posted mouse drag from client x1,y1 to x2,y2 (real cursor moved along), right button unless left=true. In battle a right drag places the selected unit along the line.",
      {"type": "object", "properties": {"x1": NUM, "y1": NUM, "x2": NUM, "y2": NUM, "left": BOOL}, "required": ["x1", "y1", "x2", "y2"]}, t_post_drag),
-    ("battle", "Campaign battles (the bridge runs there too; not custom battles from the menu): action hide/show = the battle UI and advisor box (shown again by itself when the battle ends); camera = position/target/distance; units = every unit (ref alliance/army/unit, unit key, men, routing, position [x, height, z]); zoom with value F = camera F times as far from what it looks at (0.5 = twice as close; min_height m lets it go lower than the game's limit, default 1); look with value REF (e.g. \"1/1/3\") = camera on that unit, dist m away (default 30), rise x dist above; speed with value X = battle speed (1 normal, 0.05 almost still for screenshots). The bridge runs in battle time: while the battle is paused or over it waits for a mouse move over the UI (done for you; moves the real cursor), and with the UI hidden and the battle paused it can't answer until unpaused.",
-     {"type": "object", "properties": {"action": {"type": "string", "enum": ["hide", "show", "camera", "units", "zoom", "look", "speed"]}, "value": {"type": ["number", "string"]}, "secs": NUM, "min_height": NUM, "dist": NUM, "rise": NUM}, "required": ["action"]}, t_battle),
+    ("battle", "Campaign battles (the bridge runs there too; not custom battles from the menu): action deploy = wait for the battle to load and press Start deployment in the weather box if it shows, start = the same, then Start Battle; hide/show = the battle UI and advisor box (shown again by itself when the battle ends); camera = position/target/distance; units = every unit (ref alliance/army/unit, unit key, men, routing, position [x, height, z]); zoom with value F = camera F times as far from what it looks at (0.5 = twice as close; min_height m lets it go lower than the game's limit, default 1); look with value REF (e.g. \"1/1/3\") = camera on that unit, dist m away (default 30), rise x dist above; speed with value X = battle speed (1 normal, 0.05 almost still for screenshots). The bridge runs in battle time: while the battle is paused or over it waits for a mouse move over the UI (done for you; moves the real cursor), and with the UI hidden and the battle paused it can't answer until unpaused.",
+     {"type": "object", "properties": {"action": {"type": "string", "enum": ["deploy", "start", "hide", "show", "camera", "units", "zoom", "look", "speed"]}, "value": {"type": ["number", "string"]}, "secs": NUM, "min_height": NUM, "dist": NUM, "rise": NUM}, "required": ["action"]}, t_battle),
     ("hover", "Move the REAL mouse cursor over a UI component (centre) and wait, so its tooltip shows in a screenshot. Brings the game window to the front.",
      {"type": "object", "properties": {"id": STR, "ctx": STR, "wait": NUM}, "required": ["id"]}, t_hover),
     ("key", "Post a key to the game window (virtual key code, default 0x1B = Esc).", S(vk=STR), t_key),
