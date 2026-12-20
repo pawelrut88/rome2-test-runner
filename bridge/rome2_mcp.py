@@ -25,6 +25,10 @@ def B():
 
 def as_text(v):
     return v if isinstance(v, str) else json.dumps(v, indent=1, ensure_ascii=False)
+def _is_content(r):
+    # a tool's list goes out as MCP content only if it IS content (text/image items); other lists (a game table
+    # such as battle units) go out as JSON text (paw-generals 2026-12-20: battle units failed the schema check)
+    return isinstance(r, list) and bool(r) and all(isinstance(i, dict) and i.get("type") in ("text", "image") for i in r)
 
 
 def t_status(a):
@@ -105,7 +109,8 @@ def t_post_click(a):
     return B().post_click(a["x"], a["y"], a.get("wait", 1), bool(a.get("right")), bool(a.get("double"))) or "clicked"
 def t_post_wheel(a): return B().post_wheel(a["x"], a["y"], int(a.get("notches", 5)))
 def t_post_drag(a): return B().post_drag(a["x1"], a["y1"], a["x2"], a["y2"], not a.get("left"))
-def t_battle(a):
+def t_battle(a): return as_text(_battle(a))
+def _battle(a):
     act, v = a["action"], a.get("value")
     if act in ("hide", "show"):
         return B().battle_ui(act == "hide")
@@ -213,7 +218,7 @@ def handle(m):
             return send({"jsonrpc": "2.0", "id": mid, "error": {"code": -32602, "message": "unknown tool"}})
         try:
             r = t[3](p.get("arguments") or {})
-            content = r if isinstance(r, list) else [{"type": "text", "text": str(r)[:60000]}]
+            content = r if _is_content(r) else [{"type": "text", "text": str(r)[:60000]}]
             return send({"jsonrpc": "2.0", "id": mid, "result": {"content": content}})
         except Exception as e:
             if not isinstance(e, BridgeError):
