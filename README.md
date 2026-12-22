@@ -117,6 +117,12 @@ python -m rome2bridge screenshot shot.png --full
   screenshots still work). `take-over` makes the game yours when that session or you agree. Commands you type in a
   terminal of your own, and the window, are never refused. Claude Code sessions are told apart by themselves; for
   other tools set `ROME2BRIDGE_OWNER` to a name per session.
+- The game lock: `lock` (and `status` as `lock`) shows who holds the game: `free`, `yours`, `other` (holder,
+  project, folder, since), `stale` (its game is gone, closed by hand or crashed: the next `start` takes the lock over
+  and says so) or `unowned` (a game runs that no lock fits: started by hand, by an older bridge or by a tool outside
+  the bridge). An AI session's `start` refuses to kill an unowned game unless `--force` (only once you agree);
+  `--force` never overrides another session's lock. `quit` releases the lock. The lock file is
+  `rome2_bridge_owner.json` next to the game's exe. A tool that starts Rome2.exe itself takes no lock.
 - `click --press ID` sets the button's state to "down" before the click, as a real mouse press does. Some buttons
   do nothing on a plain `click`: `button_recruitment` is one. It refuses an inactive button.
 - `recruitment [--cqi N]` opens the recruitment panel of the army whose general has character cqi N (the N of

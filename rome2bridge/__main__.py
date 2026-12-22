@@ -49,6 +49,9 @@ def main(argv=None):
     s.add_argument("--difficulty", type=int, choices=range(-3, 2), metavar="{1,0,-1,-2,-3}",
                    help="campaign difficulty of a new campaign: 1 easy, 0 normal, -1 hard, -2 very hard, -3 legendary "
                         "(in preferences.script.txt; yours back on quit). The game reports it as \"difficulty\" in wait/status")
+    s.add_argument("--force", action="store_true",
+                   help="kill a running game that no session's game lock fits (started by hand or by an older bridge); "
+                        "only after the user agreed. Never overrides another session's lock (that needs take-over)")
     s.add_argument("--keep-reshade", action="store_true",
                    help="leave ReShade on (by default a ReShade dll next to the exe, e.g. dxgi.dll, is renamed off "
                         "for the run; quit puts it back)")
@@ -57,6 +60,8 @@ def main(argv=None):
     w = sub.add_parser("wait", help="wait until the bridge ticks"); w.add_argument("--timeout", type=float, default=300)
     w.add_argument("--player-turn", action="store_true", help="then also wait until it is your turn (a save made during "
                                                               "the AI turns, e.g. auto_save, goes on with them)")
+    sub.add_parser("lock", help="who holds the game lock: free, yours, other (another session's game), stale (its game "
+                   "is gone) or unowned (a game runs with no lock); holder, project, folder, since")
     sub.add_parser("take-over", help="make a game that another AI session started this session's (the bridge refuses "
                    "commands to it otherwise); only when that session or the user agrees")
     sub.add_parser("quit", help="kill the game, remove any startup line from user.script.txt, put back the display "
@@ -168,8 +173,9 @@ def main(argv=None):
         line = b.start(campaign=args.campaign, save=args.save, check_steam=not args.no_steam_check, menu=args.menu,
                        windowed=not args.keep_display, difficulty=args.difficulty,
                        mod_list=open(args.mod_list, encoding="utf-8-sig").read().splitlines() if args.mod_list else None,
-                       keep_reshade=args.keep_reshade)
+                       keep_reshade=args.keep_reshade, force=args.force)
         r = {"launched": line, "display": b.display, "autosave": b.save_note, "reshade": b.reshade_note,
+             "lock": b.lock_note,
              "auto_click": "cleared; for unattended end turns set them now: autoclick test"}
         if b.difficulty_note:
             r["difficulty_set"] = b.difficulty_note
@@ -195,6 +201,8 @@ def main(argv=None):
         return out(r)
     if cmd == "wait":
         return out(b.wait_bridge(args.timeout, player_turn=args.player_turn))
+    if cmd == "lock":
+        return out(b.game_lock())
     if cmd == "take-over":
         return out(b.take_over())
     if cmd == "quit":

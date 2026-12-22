@@ -195,7 +195,8 @@ class Bridge:
         if ids:
             tmp = "%s.%d.tmp" % (self.owner_file, os.getpid())
             with open(tmp, "w", encoding="utf-8") as f:
-                json.dump({"ids": ids, "launched": time.time(), "folder": os.getcwd()}, f)
+                json.dump({"ids": ids, "launched": time.time(), "folder": os.getcwd(),
+                           "project": os.path.basename(os.getcwd().rstrip("\\/")), "pid": os.getpid()}, f)
             os.replace(tmp, self.owner_file)
         else:
             self._clear_owner()
@@ -204,32 +205,73 @@ class Bridge:
         if os.path.exists(self.owner_file):
             os.remove(self.owner_file)
 
-    def other_owner(self):
-        """The record of another session that started the game now running (or starting), else None. A record left by
-        an earlier game (closed by hand, crashed) doesn't count: it must fit the running process's start time."""
+    def _owner_record(self):
         try:
             with open(self.owner_file, encoding="utf-8") as f:
                 rec = json.load(f)
-            ids, t = rec["ids"], float(rec["launched"])
+            rec["ids"], rec["launched"] = list(rec["ids"]), float(rec["launched"])
+            return rec
         except (OSError, ValueError, KeyError, TypeError):
             return None
-        me = self.session_ids()
-        if not me or set(me) & set(ids):
-            return None
+
+    def _record_fits(self, rec, running=None):
+        """True if the record belongs to the game now running or starting (not to an earlier game that was closed by
+        hand or crashed): written less than LAUNCH_GRACE_S ago, or it fits the running process's start time."""
+        t = rec["launched"]
         if time.time() - t < self.LAUNCH_GRACE_S:  # starting: the process may not be there yet
-            return rec
-        if not self.running():
-            return None
+            return True
+        if not (self.running() if running is None else running):
+            return False
         p = self.game_start_time()
-        return rec if p is None or t - 10 <= p <= t + self.LAUNCH_GRACE_S else None
+        return p is None or t - 10 <= p <= t + self.LAUNCH_GRACE_S
+
+    def other_owner(self):
+        """The record of another session that started the game now running (or starting), else None. A record left by
+        an earlier game (closed by hand, crashed) doesn't count: it must fit the running process's start time."""
+        rec = self._owner_record()
+        if not rec:
+            return None
+        me = self.session_ids()
+        if not me or set(me) & set(rec["ids"]):
+            return None
+        return rec if self._record_fits(rec) else None
+
+    def game_lock(self):
+        """Who holds the game (the game lock, hub/user 2026-12-22): state free (no game, no lock), yours, other (another
+        session's game: start, quit, Lua, clicks and keys from here are refused), stale (a lock whose game is gone: the
+        next start takes it over) or unowned (a game runs that no session's lock fits: started by hand or by an older
+        bridge; an AI session's start refuses to kill it without force)."""
+        running = self.running()
+        rec = self._owner_record()
+        r = {"game_running": running}
+        if rec:
+            r.update({"holder": rec["ids"][0], "project": rec.get("project") or os.path.basename(
+                str(rec.get("folder") or "").rstrip("\\/")), "folder": rec.get("folder"), "pid": rec.get("pid"),
+                "since": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(rec["launched"]))})
+            if rec.get("taken_from"):
+                r["taken_from"] = rec["taken_from"][0]
+        if rec and self._record_fits(rec, running):
+            me = self.session_ids()
+            r["state"] = "yours" if me and set(me) & set(rec["ids"]) else "other"
+            if r["state"] == "other" and not me:
+                r["note"] = "you have no session id (a person): the bridge never refuses you"
+        else:
+            r["state"] = "unowned" if running else ("stale" if rec else "free")
+            if running:
+                r["note"] = "a game runs that no session's lock fits (started by hand or by an older bridge)"
+            if rec:
+                r["note"] = ((r["note"] + "; ") if running else "") + (
+                    "the lock is stale: its game is gone (closed by hand or crashed); the next start takes it over")
+        return r
 
     def _check_owner(self, what):
         rec = self.other_owner()
         if rec:
-            raise BridgeError("%s refused: another session started this game (%s, at %s, from %s). Wait until it is done, "
-                              "or ask it or the user; `take-over` makes the game yours if they agree" % (
-                                  what, rec["ids"][0], time.strftime("%H:%M:%S", time.localtime(float(rec["launched"]))),
-                                  rec.get("folder")))
+            raise BridgeError("%s refused: the game lock is held by another session (project %s, %s, since %s, from %s). "
+                              "Wait until it is done, or ask it or the user; `take-over` makes the game yours if they "
+                              "agree" % (what, rec.get("project") or os.path.basename(str(rec.get("folder") or "").rstrip(
+                                  "\\/")), rec["ids"][0], time.strftime("%H:%M:%S", time.localtime(rec["launched"])),
+                                         rec.get("folder")))
 
     def take_over(self):
         """Make the running game this session's (only when the session that started it, or the user, agrees)."""
@@ -321,10 +363,11 @@ class Bridge:
         left = [n for n, p in (("mod list", self.us_backup), ("preferences", self.prefs_backup),
                                ("auto_save.save", self.autosave_backup))
                 if os.path.exists(p)]
-        other = self.other_owner()
-        if other:
+        lk = self.game_lock()
+        r["lock"] = lk
+        if lk["state"] == "other":
             r["started_by"] = "another session (%s, from %s): its game, commands from here are refused" % (
-                other["ids"][0], other.get("folder"))
+                lk["holder"], lk.get("folder"))
         if self.reshade_left():
             left.append("ReShade off (%s)" % ", ".join(n + self.RESHADE_OFF for n in self.reshade_left()))
         if left and not running:
@@ -541,7 +584,7 @@ class Bridge:
         return "registry set"
 
     def start(self, campaign=None, save=None, check_steam=True, menu=False, windowed=True, backup_save=True,
-              difficulty=None, mod_list=None, keep_reshade=False):
+              difficulty=None, mod_list=None, keep_reshade=False, force=False):
         """Kill the game and start it straight into a new campaign (the campaign's first faction) or a save, or
         (menu=True) into the main menu.
 
@@ -554,6 +597,8 @@ class Bridge:
         uses it (tested 2026-11-17: 1 and -1 read back by model():difficulty_level()); a save keeps its own.
         ReShade (a dll such as dxgi.dll next to the exe) is renamed off for the run unless keep_reshade; quit() puts
         it back.
+        Game lock: refused while another AI session's game runs (see lock()); for an AI session also while a game runs
+        that no lock fits, unless force (start would kill it). A stale lock is taken over (lock_note says so).
         """
         if not campaign and not save and not menu:
             raise BridgeError("give a campaign key or a save name (or menu=True)")
@@ -562,6 +607,17 @@ class Bridge:
         if check_steam and not self.steam_running():
             raise BridgeError("Steam is not running: start Steam first (the game crashes while loading without it)")
         self._check_owner("start")
+        lk = self.game_lock()
+        self.lock_note = "game lock taken"
+        if lk["state"] == "unowned" and self.session_ids() and not force:
+            raise BridgeError("start refused: a Rome II runs that no session's lock fits (started by hand, by an older "
+                              "bridge, or by a tool outside the bridge), and start would kill it. Ask the user or the hub "
+                              "whose it is; pass force (CLI --force) only once they agree")
+        if lk.get("holder") and lk["state"] in ("stale", "unowned"):
+            self.lock_note = "game lock taken over from %s (%s, since %s): its game was gone" % (
+                lk["holder"], lk.get("project"), lk.get("since"))
+        elif lk["state"] == "unowned":
+            self.lock_note = "game lock taken; the game that ran without a lock was closed (force)"
         self._set_owner()
         self.kill()
         # the auto-click rules too: left from the last game they silently closed every popup in the next one (IA
