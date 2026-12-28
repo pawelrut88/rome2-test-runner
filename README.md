@@ -103,6 +103,10 @@ python -m rome2bridge screenshot shot.png --full
   `render_campaign_to_file` (the bridge's timer stops), and
   `cai_strategic_stance_manager_force_stance_update_between_factions` (stops every script timer; reported from DeI
   tests). `Resize`, `MoveTo`, `Position` and `Dimensions` are fine.
+  It also refuses `string.find` with an init or plain argument (`s:find(x, 1, true)`, `string.find(s, x, 2)`): in the
+  game's Lua that call returns nothing and breaks the script state for good (tested 2026-12-28, DeI). Use the
+  two-argument form with an escaped pattern. A find hidden behind another name (`local f = string.find`) is not caught.
+  Once the state is broken (the heartbeat's turn reads as a function), `lua` and `status` say so: restart the game.
 - Whose turn it is: `return B.current_faction` (and `B.human_turn`), or `current` / `human_turn` /
   `current_for_s` in `status`'s heartbeat. Rome II's world has no `whose_turn_is_it()`.
 - `start` launches the game windowed at 1920x1080 (fullscreen ignores the runner's clicks and can minimize):

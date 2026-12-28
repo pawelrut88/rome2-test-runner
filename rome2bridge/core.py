@@ -99,6 +99,80 @@ UNSAFE_LUA = {
         "promote_specified_stance and block_all_stances_but_that_specified were fine there.",
 }
 
+BROKEN_STATE = ("the game's script state is broken: the campaign model returns garbage (turn reads as %r) and the bridge "
+                "timer stopped in the tick of command %s. Nothing can repair that from Lua: quit and start the game again. "
+                "Known causes: string.find with an init or plain argument (s:find(x, 1, true)), SetImageColour; "
+                "see UNSAFE_LUA in rome2bridge/core.py")
+
+
+def unsafe_find(code):
+    """The first string.find call in code with an init or plain argument (s:find(p, i[, plain]), string.find(s, p, i
+    [, plain])), else None. In the game's Lua such a call returns nothing and breaks the script state for good: every
+    model value reads as a function afterwards and the bridge stops ticking (tested 2026-12-28, DeI GC, bridge
+    project; reported by dei-script-speed). Two-argument finds are fine. Skips strings and comments."""
+    i, n = 0, len(code)
+    while i < n:
+        c = code[i]
+        if code.startswith("--", i):  # comment: --[[ ]] block or to the end of the line
+            if code.startswith("--[[", i):
+                j = code.find("]]", i + 4); i = n if j < 0 else j + 2
+            else:
+                j = code.find("\n", i); i = n if j < 0 else j + 1
+            continue
+        if c in "\"'":
+            j = i + 1
+            while j < n and code[j] != c:
+                j += 2 if code[j] == "\\" else 1
+            i = j + 1
+            continue
+        if code.startswith("[[", i):
+            j = code.find("]]", i + 2); i = n if j < 0 else j + 2
+            continue
+        m = _FIND_RE.match(code, i) if c in ":s" else None
+        if m and (c == ":" or i == 0 or not (code[i - 1].isalnum() or code[i - 1] in "_.")):
+            start = i
+            j = m.end()
+            depth, args, empty = 0, 1, True
+            while j < n:
+                d = code[j]
+                if d in "\"'":
+                    k = j + 1
+                    while k < n and code[k] != d:
+                        k += 2 if code[k] == "\\" else 1
+                    j = k + 1; empty = False
+                    continue
+                if d in "([{":
+                    depth += 1
+                elif d in ")]}":
+                    if depth == 0:
+                        break
+                    depth -= 1
+                elif d == "," and depth == 0:
+                    args += 1
+                if not d.isspace():
+                    empty = False
+                j += 1
+            if empty:
+                args = 0
+            limit = 2 if m.group(1).startswith(":") else 3
+            if args >= limit:
+                return code[start:j + 1]
+            i = m.end()
+            continue
+        i += 1
+    return None
+
+
+_FIND_RE = re.compile(r"(:\s*find|string\s*\.\s*find)\s*\(")
+
+
+def broken_state(hb):
+    """The broken-script-state message if the heartbeat shows it (turn read back as a function), else None."""
+    t = (hb or {}).get("turn")
+    if isinstance(t, str) and t.startswith("function"):
+        return BROKEN_STATE % (t, hb.get("last_id"))
+    return None
+
 
 def lua_str(s):
     """Lua string literal (or nil)."""
@@ -318,6 +392,16 @@ class Bridge:
                     time.sleep(0.05)
         return None
 
+    def _broken(self, hb):
+        """broken_state(hb), only for a heartbeat written in this game run (an old file from an earlier game is not)."""
+        msg = broken_state(hb)
+        if not msg:
+            return None
+        start = self.run_start()
+        if start and time.time() - (hb.get("age_s") or 0) < start - 5:
+            return None
+        return msg
+
     def alive(self, max_age=10):
         hb = self.heartbeat()
         return bool(hb and hb["age_s"] <= max_age and (hb.get("tick") or 0) > 0)
@@ -364,6 +448,8 @@ class Bridge:
         left = [n for n, p in (("mod list", self.us_backup), ("preferences", self.prefs_backup),
                                ("auto_save.save", self.autosave_backup))
                 if os.path.exists(p)]
+        if running and self._broken(r["heartbeat"]):
+            r["script_state_broken"] = self._broken(r["heartbeat"])
         lk = self.game_lock()
         r["lock"] = lk
         if lk["state"] == "other":
@@ -998,10 +1084,18 @@ class Bridge:
         for name, why in UNSAFE_LUA.items():
             if name in code:
                 raise BridgeError("not sent: %s %s" % (name, why))
+        bad = unsafe_find(code)
+        if bad:
+            raise BridgeError("not sent: %s -- string.find with an init or plain argument returns nothing in the game's "
+                              "Lua and breaks its script state for good (every model value reads as a function, the "
+                              "bridge stops ticking; tested 2026-12-28). Use the two-argument form with an escaped "
+                              "pattern (s:find(\"rom%%_arverni\")), or compare substrings with s:sub()" % bad)
         if not self.running():
             raise BridgeError("game is not running")
         self._check_owner("command")
         hb = self.heartbeat()
+        if self._broken(hb):
+            raise BridgeError("not sent: " + self._broken(hb))
         if hb and hb.get("no_game") and not hb.get("has_game"):
             raise BridgeError("this campaign has no game interface (no campaigns/<key>/scripting.lua: that file loads "
                               "EpisodicScripting, which makes it), so the bridge can't run commands here")
@@ -1048,6 +1142,8 @@ class Bridge:
                     raise BridgeError("game exited while waiting: %s; put back: %s" % (cause, self.put_back_after_exit()))
             # say what the bridge was doing, so a bug report shows whether the game's timer stopped or the command hung
             hb = self.heartbeat() or {}
+            if self._broken(hb):
+                raise BridgeError("no answer in %ss: %s" % (timeout, self._broken(hb)))
             if nudge:
                 raise BridgeError("no answer in %ss: the battle is paused or over, and the bridge runs in battle time "
                                   "(mouse moves over the UI didn't reach it; with the UI hidden there is nothing to "
