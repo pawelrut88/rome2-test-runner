@@ -8,6 +8,7 @@ File protocol, all in the game folder:
   rome2_bridge_log.txt    game appends its log
 Windows only for now (process checks, posted keys/clicks and screenshots).
 """
+import hashlib
 import json
 import os
 import re
@@ -639,9 +640,15 @@ class Bridge:
         self.display = self.windowed_for_start() if windowed else "display settings as they are"
         self.difficulty_note = self.set_difficulty(difficulty) if difficulty is not None else ""
         self.requested_difficulty = None if difficulty is None or save else int(difficulty)
-        self.save_note = self.backup_autosave() if backup_save else "autosave not backed up (caller does it)"
+        self.launched_at_start = time.time()  # this run's id: the autosave backup's record and self.launched share it
+        if backup_save:
+            self.save_note = self.backup_autosave()
+        else:
+            old = self._set_leftover_backup_aside()  # else this run's quit would put an earlier run's backup back
+            self.save_note = "autosave not backed up (caller does it)" + (
+                "; an earlier run's backup kept as %s" % os.path.basename(old) if old else "")
         self.reshade_note = "ReShade kept as it is" if keep_reshade else self.reshade_off()
-        self.launched = time.time(); self.launch_line = line
+        self.launched = self.launched_at_start; self.launch_line = line
         self.run_start()  # remembered for later processes (status/end-turn after a crash)
         self._set_owner()
         self._launch_detached()
@@ -759,23 +766,71 @@ class Bridge:
     def autosave_backup(self):
         return self.autosave + ".rome2bridge_backup"
 
+    @property
+    def autosave_record(self):
+        return self.autosave_backup + ".json"
+
+    @staticmethod
+    def _md5(path):
+        h = hashlib.md5()
+        with open(path, "rb") as f:
+            for chunk in iter(lambda: f.read(1 << 20), b""):
+                h.update(chunk)
+        return h.hexdigest()
+
+    def _set_leftover_backup_aside(self):
+        """A backup left by an earlier run (a start without quit, or a script that put the autosave back itself) is
+        never put back and never thrown away: it is kept under a dated name, with its record. Returns that name."""
+        if not os.path.exists(self.autosave_backup):
+            return None
+        old = "%s_%s" % (self.autosave_backup, time.strftime("%Y%m%d_%H%M%S",
+                                                            time.localtime(os.path.getmtime(self.autosave_backup))))
+        os.replace(self.autosave_backup, old)
+        if os.path.exists(self.autosave_record):
+            os.replace(self.autosave_record, old + ".json")
+        return old
+
     def backup_autosave(self):
         """Copy the player's auto_save.save aside before a start (dei-population-rules 2026-11-12: a CLI end-turn
-        overwrote it). A backup left by a start without quit is never overwritten or thrown away: it is kept under a
-        dated name first, since nobody can tell any more which file is the player's."""
-        if os.path.exists(self.autosave_backup):
-            old = "%s_%s" % (self.autosave_backup, time.strftime("%Y%m%d_%H%M%S",
-                                                                time.localtime(os.path.getmtime(self.autosave_backup))))
-            os.replace(self.autosave_backup, old)
+        overwrote it), with a record of the run that made it (launch time, md5): quit puts back only a backup of its
+        own run (hub 2026-12-28: a stale backup from an earlier run was put over the player's newer autosave)."""
+        self._set_leftover_backup_aside()
         if not os.path.exists(self.autosave):
             return "no autosave"
         shutil.copy2(self.autosave, self.autosave_backup)
+        with open(self.autosave_record, "w", encoding="utf-8") as f:
+            json.dump({"run": self.launched_at_start, "md5": self._md5(self.autosave_backup), "made": time.time(),
+                       "folder": os.getcwd()}, f)
         return "autosave backed up"
+
+    def _backup_is_this_runs(self):
+        """True if auto_save.save.rome2bridge_backup was made by the start of the game run now ending: its record's
+        launch time fits this run (this process's own launch, or the run's start time as run_start() knows it, which
+        may be the process start a few seconds later) and its md5 is unchanged."""
+        try:
+            with open(self.autosave_record, encoding="utf-8") as f:
+                rec = json.load(f)
+            run, md5 = float(rec["run"]), rec["md5"]
+        except (OSError, ValueError, KeyError, TypeError):
+            return False  # no record: made by an older bridge or by hand; nobody can tell whose it is
+        t = self.launched or self.run_start()
+        if t is None or not (run - 10 <= t <= run + self.LAUNCH_GRACE_S):
+            return False
+        try:
+            return self._md5(self.autosave_backup) == md5
+        except OSError:
+            return False
 
     def restore_autosave(self):
         if not os.path.exists(self.autosave_backup):
             return "autosave not backed up"
+        if not self._backup_is_this_runs():
+            old = self._set_leftover_backup_aside()
+            return ("autosave NOT put back: the backup there was not made by this run's start (left by an earlier run "
+                    "or another tool); kept as %s, auto_save.save left as it is" % os.path.basename(old))
         os.replace(self.autosave_backup, self.autosave)
+        if os.path.exists(self.autosave_record):
+            os.remove(self.autosave_record)
         return "autosave put back"
 
     # ---- ReShade off for test runs, back on quit (user 2026-12-06 via IA: "ReShade off when you test and take pictures")

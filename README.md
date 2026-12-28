@@ -109,7 +109,9 @@ python -m rome2bridge screenshot shot.png --full
   your `preferences.script.txt` is backed up first and `quit` puts it back (unless you changed the display settings
   in between). `--keep-display` launches with your own settings. `start` also copies your `save_games\auto_save.save`
   aside (the game rewrites it at every end turn) and `quit` puts it back. Close the game with `quit`, not by hand, or
-  the copy stays as `auto_save.save.rome2bridge_backup` (the next `start` keeps it under a dated name). If the game
+  the copy stays as `auto_save.save.rome2bridge_backup` (the next `start` keeps it under a dated name). The copy
+  carries a record of the run that made it (`.json`: launch time, md5): `quit` puts back only its own run's copy; a
+  copy left by an earlier run is kept under a dated name and your `auto_save.save` is left as it is. If the game
   is gone without `quit` (closed by hand, crashed), `status` says `not_put_back` and `quit` still puts your files
   back. Stopping the program that ran `start` does not close the game.
 - One game, several AI sessions: `start` remembers which session started the game, and the bridge then refuses
