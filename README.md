@@ -118,6 +118,11 @@ python -m rome2bridge screenshot shot.png --full
   copy left by an earlier run is kept under a dated name and your `auto_save.save` is left as it is. If the game
   is gone without `quit` (closed by hand, crashed), `status` says `not_put_back` and `quit` still puts your files
   back. Stopping the program that ran `start` does not close the game.
+  A `start` while an earlier bridge run's game is still running (start after start, without `quit`) keeps that run's
+  copy as yours and does not copy the test autosave; so does a `start` after a `quit` that gave up because the game
+  would not close (`quit` waits up to 60 s, then says so), as long as `auto_save.save` was not written after that.
+  In every other case the earlier copy is kept under a dated name. The bridge never deletes the dated copies:
+  `status` shows how many there are (`kept_autosave_backups`).
 - One game, several AI sessions: `start` remembers which session started the game, and the bridge then refuses
   `start`, `quit`, Lua, clicks, keys and auto-click rules from another session (`status` says so as `started_by`;
   screenshots still work). `take-over` makes the game yours when that session or you agree. Commands you type in a

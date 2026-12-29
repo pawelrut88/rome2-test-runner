@@ -460,7 +460,22 @@ class Bridge:
         if left and not running:
             # the game is gone but quit never ran (closed by hand, crashed, or the driving process was stopped)
             r["not_put_back"] = "%s still from start: run quit to put yours back" % " and ".join(left)
+        kept = self.kept_autosave_backups()
+        if kept:
+            r["kept_autosave_backups"] = "%d files, %d MB in save_games (auto_save.save.rome2bridge_backup_*): earlier " \
+                "runs' backups set aside, never deleted by the bridge" % (len(kept), sum(s for _, s in kept) // 10**6)
         return r
+
+    def kept_autosave_backups(self):
+        """[(path, bytes)] of the dated autosave backups set aside by earlier starts (the .json records not counted)."""
+        d = self.cfg.save_dir
+        try:
+            names = os.listdir(d)
+        except OSError:
+            return []
+        pre = os.path.basename(self.autosave_backup) + "_"
+        return [(os.path.join(d, n), os.path.getsize(os.path.join(d, n))) for n in sorted(names)
+                if n.startswith(pre) and not n.endswith(".json")]
 
     # ---- user.script.txt (UTF-16 LE as the game/launcher writes it) ---------------------------------------------------
     def _read_us(self):
@@ -706,6 +721,8 @@ class Bridge:
         elif lk["state"] == "unowned":
             self.lock_note = "game lock taken; the game that ran without a lock was closed (force)"
         self._set_owner()
+        running = lk["game_running"]
+        keep_leftover = self.leftover_is_original(running, self.game_start_time() if running else None)
         self.kill()
         # the auto-click rules too: left from the last game they silently closed every popup in the next one (IA
         # 2026-11-13); set them again after start (the test runner does)
@@ -728,11 +745,14 @@ class Bridge:
         self.requested_difficulty = None if difficulty is None or save else int(difficulty)
         self.launched_at_start = time.time()  # this run's id: the autosave backup's record and self.launched share it
         if backup_save:
-            self.save_note = self.backup_autosave()
+            self.save_note = self.backup_autosave(keep_leftover)
         else:
             old = self._set_leftover_backup_aside()  # else this run's quit would put an earlier run's backup back
             self.save_note = "autosave not backed up (caller does it)" + (
-                "; an earlier run's backup kept as %s" % os.path.basename(old) if old else "")
+                "; an earlier run's backup kept as %s%s" % (os.path.basename(old), (
+                    " -- it is the player's own autosave (never put back), auto_save.save now is a test autosave: "
+                    "put %s back as auto_save.save when done" % os.path.basename(old)) if keep_leftover else "")
+                if old else "")
         self.reshade_note = "ReShade kept as it is" if keep_reshade else self.reshade_off()
         self.launched = self.launched_at_start; self.launch_line = line
         self.run_start()  # remembered for later processes (status/end-turn after a crash)
@@ -869,17 +889,70 @@ class Bridge:
         never put back and never thrown away: it is kept under a dated name, with its record. Returns that name."""
         if not os.path.exists(self.autosave_backup):
             return None
-        old = "%s_%s" % (self.autosave_backup, time.strftime("%Y%m%d_%H%M%S",
-                                                            time.localtime(os.path.getmtime(self.autosave_backup))))
+        base = "%s_%s" % (self.autosave_backup, time.strftime("%Y%m%d_%H%M%S",
+                                                             time.localtime(os.path.getmtime(self.autosave_backup))))
+        old, n = base, 1
+        while os.path.exists(old) or os.path.exists(old + ".json"):  # the name is the autosave's own time: never
+            n += 1                                                     # replace an earlier one with the same time
+            old = "%s_%d" % (base, n)
         os.replace(self.autosave_backup, old)
         if os.path.exists(self.autosave_record):
             os.replace(self.autosave_record, old + ".json")
         return old
 
-    def backup_autosave(self):
+    def _read_autosave_record(self):
+        """The backup's record if it is whole and its md5 still fits the backup file, else None."""
+        try:
+            with open(self.autosave_record, encoding="utf-8") as f:
+                rec = json.load(f)
+            rec["run"] = float(rec["run"])
+            if self._md5(self.autosave_backup) != rec["md5"]:
+                return None
+            return rec
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+
+    def leftover_is_original(self, running, game_t):
+        """Before start kills the game: True if the backup left by an earlier bridge run (never put back) is still the
+        player's own autosave, so that auto_save.save now is only that run's test autosave (ia-startpos 2026-12-29:
+        quit found the game still running, the next start backed up the test autosave as the player's and set the
+        player's aside; the final quit put the test autosave back). Proven only when
+          - the game now running is that run's game (its process start fits the record's launch time): every autosave
+            since was written by it (start after start without quit is the common case), or
+          - that run's quit gave up with the game still running (the record has quit_failed_at, written after the
+            kill) and auto_save.save has not been written since: no later game can have written it.
+        Otherwise (no record, a crash, a game closed by hand, a game started by hand since) nobody can tell whose the
+        autosave is: the leftover is set aside under a dated name and auto_save.save is backed up as before."""
+        if not os.path.exists(self.autosave_backup):
+            return False
+        rec = self._read_autosave_record()
+        if not rec:
+            return False
+        if running:
+            return game_t is not None and rec["run"] - 10 <= game_t <= rec["run"] + self.LAUNCH_GRACE_S
+        q = rec.get("quit_failed_at")
+        try:
+            return q is not None and (not os.path.exists(self.autosave) or
+                                      os.path.getmtime(self.autosave) <= float(q) + 2)
+        except (OSError, ValueError, TypeError):
+            return False
+
+    def backup_autosave(self, keep_leftover=False):
         """Copy the player's auto_save.save aside before a start (dei-population-rules 2026-11-12: a CLI end-turn
         overwrote it), with a record of the run that made it (launch time, md5): quit puts back only a backup of its
-        own run (hub 2026-12-28: a stale backup from an earlier run was put over the player's newer autosave)."""
+        own run (hub 2026-12-28: a stale backup from an earlier run was put over the player's newer autosave).
+        keep_leftover (leftover_is_original() was True): the earlier run's backup is the player's own file; it stays the
+        backup and is given to this run, and auto_save.save (that run's test autosave) is not backed up."""
+        if keep_leftover:
+            rec = self._read_autosave_record()
+            if rec:
+                rec.pop("quit_failed_at", None)
+                rec["carried_from"] = rec.get("carried_from") or rec["run"]
+                rec["run"] = self.launched_at_start
+                with open(self.autosave_record, "w", encoding="utf-8") as f:
+                    json.dump(rec, f)
+                return ("autosave backup of an earlier bridge run kept: it was never put back, so it is still yours "
+                        "(auto_save.save now is that run's test autosave)")
         self._set_leftover_backup_aside()
         if not os.path.exists(self.autosave):
             return "no autosave"
@@ -980,11 +1053,33 @@ class Bridge:
         if self._restore_thread:
             self._restore_thread.join()
 
+    QUIT_WAIT_S = 60  # quit: how long to wait for the game to end after the kill, before giving up
+
+    def _mark_quit_failed(self):
+        """quit gave up with the game still running: note it in this run's autosave record, so the next start knows
+        the backup is still the player's own as long as auto_save.save is not written after now (leftover_is_original)."""
+        if not os.path.exists(self.autosave_backup) or not self._backup_is_this_runs():
+            return ""
+        rec = self._read_autosave_record()
+        if not rec:
+            return ""
+        rec["quit_failed_at"] = time.time()
+        with open(self.autosave_record, "w", encoding="utf-8") as f:
+            json.dump(rec, f)
+        return " (the next start keeps this run's autosave backup as yours)"
+
     def quit(self):
         self._check_owner("quit")
         self.kill()
+        t0 = time.time()
+        while self.running() and time.time() - t0 < self.QUIT_WAIT_S:  # a big DeI game can take longer than kill's
+            subprocess.run(["taskkill", "/F", "/IM", self.cfg.exe], capture_output=True, creationflags=NO_WINDOW)
+            time.sleep(2)                                              # 10 s to end (ia-startpos 2026-12-29)
         if self.running():
-            return self.strip_startup_lines() + "; game still running, preferences and autosave not put back"
+            note = self._mark_quit_failed()
+            return self.strip_startup_lines() + ("; game still running %d s after the kill, preferences and autosave "
+                                                 "not put back: run quit again once Rome2.exe is gone%s" % (
+                                                     time.time() - t0 + 10, note))
         rules = "auto-click rules cleared" if self.auto_click_rules() else ""
         self.auto_click("")
         self._clear_owner()
