@@ -987,6 +987,17 @@ class Bridge:
             old = self._set_leftover_backup_aside()
             return ("autosave NOT put back: the backup there was not made by this run's start (left by an earlier run "
                     "or another tool); kept as %s, auto_save.save left as it is" % os.path.basename(old))
+        try:
+            older = os.path.getmtime(self.autosave) < os.path.getmtime(self.autosave_backup) - 2
+        except OSError:
+            older = False  # no auto_save.save now: put the backup back
+        if older:
+            # auto_save.save is OLDER than the backup: after the start, somebody put an older file back (a script
+            # that restores the player's autosave itself; population-supply 2026-12-29: kill, start again, own restore,
+            # then `quit` put the second start's test autosave over the player's). A run only ever makes it newer.
+            old = self._set_leftover_backup_aside()
+            return ("autosave NOT put back: auto_save.save is older than this run's backup, so it was put back "
+                    "already (by a script?); kept the backup as %s, auto_save.save left as it is" % os.path.basename(old))
         os.replace(self.autosave_backup, self.autosave)
         if os.path.exists(self.autosave_record):
             os.remove(self.autosave_record)

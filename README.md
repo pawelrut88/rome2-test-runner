@@ -123,6 +123,11 @@ python -m rome2bridge screenshot shot.png --full
   would not close (`quit` waits up to 60 s, then says so), as long as `auto_save.save` was not written after that.
   In every other case the earlier copy is kept under a dated name. The bridge never deletes the dated copies:
   `status` shows how many there are (`kept_autosave_backups`).
+  Scripts that back up and put back `auto_save.save` themselves: start with `backup_save=False` (Python), so the
+  bridge makes no copy that a later `quit` could put over the file your script restored. If a bridge copy exists
+  anyway, `quit` leaves `auto_save.save` alone when it is older than that copy (it was put back already), but only
+  if your script kept the file's time (`shutil.copy2`, `cp -p`); a plain copy (`shutil.copy`, `cp`) that gives the
+  file a new time is not caught, and `quit` then puts the bridge's copy (a test autosave) back over it.
 - One game, several AI sessions: `start` remembers which session started the game, and the bridge then refuses
   `start`, `quit`, Lua, clicks, keys and auto-click rules from another session (`status` says so as `started_by`;
   screenshots still work). `take-over` makes the game yours when that session or you agree. Commands you type in a

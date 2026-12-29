@@ -663,15 +663,26 @@ end
 
 -- units: "alliance/army/unit" indexes from 1 (CA's script_unit uses the same), name, men alive, routing, position
 -- (x and z across the ground, y = height)
+-- a list's count, or nil when the game gives none (after the battle, count() is no number: population-supply
+-- 2026-12-29, "'for' limit must be a number" once battle_phase was Complete)
+local function list_count(get)
+	local ok, n = pcall(function() return get():count() end)
+	return ok and type(n) == "number" and n or nil
+end
+
 function B.battle_units()
 	if not B.battle then error("not in a battle") end
+	local over = "the battle is over (battle phase " .. tostring(B.battle_phase) .. "): no unit list"
+	if B.battle_phase == "Complete" then error(over) end
 	local out = {}
 	local al = B.battle:alliances()
-	for a = 1, al:count() do
+	local na = list_count(function() return al end)
+	if not na then error(over) end
+	for a = 1, na do
 		local arms = al:item(a):armies()
-		for r = 1, arms:count() do
+		for r = 1, list_count(function() return arms end) or 0 do
 			local us = arms:item(r):units()
-			for u = 1, us:count() do
+			for u = 1, list_count(function() return us end) or 0 do
 				local un = us:item(u)
 				local e = { ref = a .. "/" .. r .. "/" .. u }
 				pcall(function() e.unit = un:type() end) -- unit key (name() is only the number in the army)
