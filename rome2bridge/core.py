@@ -1094,8 +1094,12 @@ class Bridge:
         rules = "auto-click rules cleared" if self.auto_click_rules() else ""
         self.auto_click("")
         self._clear_owner()
-        return "; ".join(x for x in (self.strip_startup_lines(), self.restore_user_script(), self.restore_prefs(),
-                                     self.restore_autosave(), self.reshade_on(), rules) if x)
+        sv = self.restore_autosave()
+        r = "; ".join(x for x in (self.strip_startup_lines(), self.restore_user_script(), self.restore_prefs(),
+                                  sv, self.reshade_on(), rules) if x)
+        if sv != "autosave not backed up":
+            self._log_put_back("quit", r)
+        return r
 
     def wait_bridge(self, timeout=300, min_ticks=1, screen=None, since=None, player_turn=False, turn_timeout=900):
         """Wait until the bridge ticks (heartbeat fresh and tick >= min_ticks) after the last start (or `since`), on
@@ -1163,7 +1167,25 @@ class Bridge:
                 shutil.copy2(self.autosave, self.autosave + ".rome2bridge_after_exit")
         except OSError:
             pass
-        return self.quit()
+        r = self.quit()
+        self._log_put_back("put_back_after_exit", r)
+        return r
+
+    def _log_put_back(self, what, result):
+        """One line per put-back into rome2_bridge_putback_log.txt in the game folder: who did it (process, parent,
+        command line, session, caller). Hub 2026-12-29: an unknown process put the files back between a script's kill
+        and its next start; a put-back with no line here came from older bridge code (an MCP server not restarted)."""
+        try:
+            import traceback
+            stack = " < ".join("%s:%d %s" % (os.path.basename(f.filename), f.lineno, f.name)
+                               for f in traceback.extract_stack()[-6:-2][::-1])
+            line = "%s %s pid %d parent %d session %s cwd %s argv %s caller %s -> %s\n" % (
+                time.strftime("%Y-%m-%d %H:%M:%S"), what, os.getpid(), os.getppid(), ",".join(self.session_ids()) or "-",
+                os.getcwd(), " ".join(sys.argv)[:300], stack, str(result)[:300])
+            with open(self.cfg.game("rome2_bridge_putback_log.txt"), "a", encoding="utf-8") as f:
+                f.write(line)
+        except Exception:
+            pass  # a log line is only a help
 
     def _exit_cause(self, cid, since):
         """After the game exited during lua(cid): was the command running (rome2_bridge_running.txt names it while it
